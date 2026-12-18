@@ -275,13 +275,13 @@ details.adv .seg{background:#262c35}
     <p>Bumpの地図のスクショや画面録画を選ぶと、道路の形で位置を自動で合わせて、塗り済み・霧をこのアプリに取り込む。</p>
     <details class="tips" id="impTips"><summary>画面録画で広い範囲を一気に読むコツ</summary>
       <ol>
-        <li>Bumpを開いて、六角形が指先くらいの大きさに見えるズームにする</li>
+        <li>Bumpで<b>六角形1つ1つがはっきり見えるまで拡大</b>する（引いた画面は、塗れていない所まで塗れて見えるので読まない）</li>
         <li>コントロールセンターの「画面収録」で録画を始める</li>
-        <li>読みたい範囲を、ゆっくり（1秒に画面の半分くらいまで）なぞるようにスクロールする。芝刈りのように往復すると取りこぼしが少ない</li>
-        <li>途中でズームを変えてもOK（自動で倍率を測り直す）。ただし地図を回転させない</li>
-        <li>止めたら、ここで録画を選ぶ →「自動で合わせる」→「取り込む」</li>
+        <li>指を離さずに<b>ゆっくり</b>なぞるようにスクロールする（1秒に画面の半分くらいまで）。シュッと弾く操作はしない。芝刈りのように往復すると取りこぼしが少ない</li>
+        <li>ズームは途中で少し変えてもOK。ただし地図を<b>傾けたり回したりしない</b></li>
+        <li>止めたら、ここで録画を選ぶ → 地図をだいたい同じ場所・同じ大きさにする（ピンクの線＝このアプリの六角形）→「自動で合わせる」→ 重なりを目で確認 →「取り込む」</li>
       </ol>
-      <p class="note">1分の録画で数km²ぶん読める。間違ったら、取り込み後の「取り消す」で元に戻せる。</p>
+      <p class="note">1本＝1エリアで30秒〜1分がちょうどいい。速く動かして位置を見失ったら、そこまでの分だけ取り込む（間違ったデータは入れない）。間違ったら「取り消す」で戻せる。</p>
     </details>
     <div class="row"><button class="pri" id="bImp">スクショ・画面録画を取り込む</button></div>
     <div class="row"><button class="sm" id="bEdit">マスを手で直す</button><button class="sm" id="bImport">霧データ(.json)</button><button class="sm" id="bExport">バックアップ</button></div>
@@ -396,6 +396,6 @@ body.imp #sheet,body.imp #fabs,body.imp #est,body.imp #cross,body.imp #legend,bo
 
 <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
 <script src="https://unpkg.com/h3-js@4.1.0/dist/h3-js.umd.js"></script>
-<script src="app.js?v=3.1.0"></script>
+<script src="app.js?v=3.2.0"></script>
 </body>
 </html>

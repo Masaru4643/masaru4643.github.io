@@ -195,7 +195,7 @@ $('#bFog').addEventListener('click', () => { fogOn = !fogOn; $('#bFog').setAttri
 let worker = null, reqId = 0; const pending = new Map();
 function getWorker() {
   if (worker) return worker;
-  worker = new Worker('worker.js?v=3.1.0');
+  worker = new Worker('worker.js?v=3.2.0');
   worker.onmessage = ev => { const m = ev.data;
     if (m.type === 'progress') { $('#busyMsg').textContent = m.msg; if (m.pct != null) $('#prog i').style.width = m.pct + '%'; return; }
     const p = pending.get(m.id); if (!p) return; pending.delete(m.id);
@@ -660,12 +660,17 @@ function scrToImg(X, Y, A = IMP) { const L = impLayout(); return [((X - L.left -
 // Bumpの画面のボタン類（上部・右上・下部）は読まない
 function uiMasked(u, v) { const x = u / IMP.w, y = v / IMP.h; return y < 0.07 || y > 0.81 || (y < 0.125 && x > 0.37 && x < 0.63) || (y < 0.19 && x > 0.82); }
 function pixClass(u, v) { u = u | 0; v = v | 0; if (u < 0 || v < 0 || u >= IMP.w || v >= IMP.h || uiMasked(u, v)) return -1;
-  const i = (v * IMP.w + u) * 4, d = IMP.data[i + 2] - IMP.data[i]; return d >= 62 ? 3 : d >= 18 && d <= 55 ? 1 : d <= 12 ? 2 : 0; } // 1霧 2塗り 3水
+  const i = (v * IMP.w + u) * 4, r = IMP.data[i], g = IMP.data[i + 1], b = IMP.data[i + 2], d = b - r, L = r * 0.3 + g * 0.59 + b * 0.11;
+  return d >= 62 ? 3 : d >= 18 && d <= 55 ? (L >= 150 ? 1 : 0) : d <= 12 ? (L >= 165 ? 2 : 0) : 0; } // 1霧 2塗り 3水（暗い色＝アイコンや文字は読まない）
 function cellsInView(A, D) { // 画像に写っている範囲のH3セル
   const corners = [[0, IMP.h * 0.07], [IMP.w, IMP.h * 0.07], [IMP.w, IMP.h * 0.81], [0, IMP.h * 0.81]].map(([u, v]) => { const [X, Y] = imgToScr(u + (D ? D[0] : 0), v + (D ? D[1] : 0), A); return map.unproject([X, Y]); });
   const ring = corners.map(c => [c.lat, c.lng]); ring.push(ring[0]);
   try { return h3.polygonToCells(ring, 10); } catch (e) { return []; }
 }
+// 引いた画面（六角形が小さい）は、Bumpの表示が実際より塗れて見えるので読まない
+const MIN_HEX = 0.03; // 六角形の半径が画像の横幅の3%以上（1320px幅なら約40px：六角形1つ1つがはっきり見えるズーム）のときだけ読む
+function hexFrac(A, D) { const cs = cellsInView(A, D); if (!cs.length) return 0; const g = cellGeom([cs[Math.floor(cs.length / 2)]])[0]; return g.r / 0.78 / (impLayout().sc * A.as) / IMP.w; }
+function waterFrac() { let n = 0, w = 0; for (let v = IMP.h * 0.12; v < IMP.h * 0.78; v += IMP.h / 60) for (let u = IMP.w * 0.05; u < IMP.w * 0.8; u += IMP.w / 30) { const k = pixClass(u, v); if (k < 0) continue; n++; if (k === 3) w++; } return n ? w / n : 0; }
 const SAMP = (() => { const s = [[0, 0]]; for (const r of [0.35, 0.65]) for (let k = 0; k < 6; k++) { const a = (k * 60 + 30) * RAD; s.push([r * Math.cos(a), r * Math.sin(a)]); } return s; })();
 function cellGeom(cells) { return cells.map(c => { const b = h3.cellToBoundary(c), cc = h3.cellToLatLng(c); const p = map.project([cc[1], cc[0]]);
   let rad = 0; for (const q of b) { const pp = map.project([q[1], q[0]]); rad = Math.max(rad, Math.hypot(pp.x - p.x, pp.y - p.y)); } return { c, x: p.x, y: p.y, r: rad * 0.78 }; }); }
@@ -674,7 +679,7 @@ function classifyCells(geo, A, D, full) { const out = []; let pur = 0, pn = 0;
     const pts = full ? SAMP : SAMP.slice(0, 7);
     for (const [sx, sy] of pts) { const [u, v] = scrToImg(g.x + sx * g.r, g.y + sy * g.r, A); const k = pixClass(u - (D ? D[0] : 0), v - (D ? D[1] : 0)); if (k < 0) continue; n++; if (k === 1) f++; else if (k === 2) cl++; else if (k === 3) w++; }
     const land = f + cl; if (n < pts.length * 0.8) continue;
-    if (land >= Math.max(3, n * 0.5)) { pur += Math.max(f, cl) / land; pn++; out.push({ c: g.c, st: f >= land * 0.7 ? 'fog' : cl >= land * 0.7 ? 'clear' : 'mixed' }); } }
+    if (land >= Math.max(3, n * 0.5)) { pur += Math.max(f, cl) / land; pn++; out.push({ c: g.c, st: cl >= land * 0.85 ? 'clear' : f >= land * 0.6 ? 'fog' : 'mixed' }); } } // 塗り済みは厳しめに判定
   return { out, purity: pn ? pur / pn : 0, n: pn }; }
 function snap(A, D, range, scales) { // 六角形の境目が霧の境目に重なる位置を探す（ズレは半マス以内に直る）
   const cells = cellsInView(A, D); if (!cells.length) return null; const geo = cellGeom(cells.filter((_, i) => i % 2 === 0).slice(0, 240));
@@ -719,16 +724,18 @@ function distT(mask, W, H) { const INF = 1e6, d = new Float32Array(W * H); for (
   for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const i = y * W + x; let v = d[i]; if (x) v = Math.min(v, d[i - 1] + 1); if (y) { v = Math.min(v, d[i - W] + 1); if (x) v = Math.min(v, d[i - W - 1] + 1.4); if (x < W - 1) v = Math.min(v, d[i - W + 1] + 1.4); } d[i] = v; }
   for (let y = H - 1; y >= 0; y--) for (let x = W - 1; x >= 0; x--) { const i = y * W + x; let v = d[i]; if (x < W - 1) v = Math.min(v, d[i + 1] + 1); if (y < H - 1) { v = Math.min(v, d[i + W] + 1); if (x < W - 1) v = Math.min(v, d[i + W + 1] + 1.4); if (x) v = Math.min(v, d[i + W - 1] + 1.4); } d[i] = v; }
   return d; }
+let ROADBRIGHT = true; // Bump（Apple Maps）の道は周りより明るい線
 function shotMaskDT(A, as, k, W, H) { const L = impLayout(), c = document.createElement('canvas'); c.width = W; c.height = H; const x = c.getContext('2d', { willReadFrequently: true });
   x.setTransform(k * L.sc * as, 0, 0, k * L.sc * as, k * (L.left + L.dw / 2 * (1 - as) + A.ax), k * (L.top + L.dh / 2 * (1 - as) + A.ay)); x.drawImage(IMP.cv || impImg, 0, 0);
   const d = x.getImageData(0, 0, W, H).data, g = new Float32Array(W * H), valid = new Uint8Array(W * H);
   const [, y1] = imgToScr(0, IMP.h * 0.075, { ax: A.ax, ay: A.ay, as }), [, y2] = imgToScr(0, IMP.h * 0.80, { ax: A.ax, ay: A.ay, as });
   for (let i = 0, j = 0; i < d.length; i += 4, j++) { g[j] = d[i] * 0.3 + d[i + 1] * 0.59 + d[i + 2] * 0.11; const yy = Math.floor(j / W) / k; valid[j] = d[i + 3] > 200 && yy > y1 && yy < y2 ? 1 : 0; }
-  const cl = minMax(minMax(g, W, H, 3, true), W, H, 3, false), mask = new Uint8Array(W * H);
-  for (let i = 0; i < g.length; i++) mask[i] = valid[i] && cl[i] - g[i] >= 6 ? 1 : 0;
+  const rr = Math.max(2, Math.round(3 * k / (k < 1 ? 0.7 : 1)));
+  const cl = minMax(minMax(g, W, H, rr, true), W, H, rr, false), op = minMax(minMax(g, W, H, rr, false), W, H, rr, true), mask = new Uint8Array(W * H);
+  for (let i = 0; i < g.length; i++) mask[i] = valid[i] && (cl[i] - g[i] >= 6 || (ROADBRIGHT && g[i] - op[i] >= 10)) ? 1 : 0;
   return { dt: distT(mask, W, H), valid }; }
 async function roadAlign(A, opt = {}) { // opt: scales（倍率の候補）, R（探す範囲px）, wide（広く粗く）, list（上位いくつ返すか）
-  const k = 1, W = Math.round(window.innerWidth * k), H = Math.round(window.innerHeight * k), b = map.getBounds();
+  const k = opt.k || 1, W = Math.round(window.innerWidth * k), H = Math.round(window.innerHeight * k), b = map.getBounds();
   const lines = await call('roads', { box: [b.getSouth(), b.getWest(), b.getNorth(), b.getEast()] });
   const pts = []; // 地図上の道のピクセル（間引き）
   for (const l of lines) { const w = l.c <= 1 ? 2 : 1; let prev = null;
@@ -749,16 +756,18 @@ async function roadAlign(A, opt = {}) { // opt: scales（倍率の候補）, R�
       for (let b = -1; b <= 1 && ok; b++) for (let c = -1; c <= 1; c++) { if (!b && !c) continue; const jj = j + b, ii = i + c; if (jj < 0 || ii < 0 || jj >= n || ii >= n) continue; if (G[jj * n + ii] < v) { ok = false; break; } }
       if (ok) mins.push([v, i, j]); }
     mins.sort((p, q) => p[0] - q[0]);
+    // その縮尺での「平均的な場所」とどれだけ違うか（z）で比べる：画像を小さくすると線が密集して見かけの点数が良くなるのを防ぐ
+    let sm = 0, s2 = 0, nn = 0; for (const v of G) if (isFinite(v)) { sm += v; s2 += v * v; nn++; } const mu = nn ? sm / nn : 0, sd = nn ? Math.sqrt(Math.max(1e-9, s2 / nn - mu * mu)) : 1;
     for (const [, i, j] of mins.slice(0, opt.wide ? 3 : 1)) { let loc = { s: Infinity, dx: -R + i * st, dy: -R + j * st }; const c0 = Object.assign({}, loc);
       for (let dy = c0.dy - st; dy <= c0.dy + st; dy++) for (let dx = c0.dx - st; dx <= c0.dx + st; dx++) { const sc = score(dx, dy, 4); if (sc < loc.s) loc = { s: sc, dx, dy }; }
-      per.push({ s: loc.s, ax: A.ax + loc.dx / k, ay: A.ay + loc.dy / k, as }); }
+      per.push({ s: loc.s, z: (mu - loc.s) / sd, ax: A.ax + loc.dx / k, ay: A.ay + loc.dy / k, as }); }
     if (opt.wide) await new Promise(r => setTimeout(r, 0));
   }
-  per.sort((p, q) => p.s - q.s);
+  per.sort((p, q) => opt.wide ? q.z - p.z : p.s - q.s);
   const fine = b0 => { let best = Object.assign({}, b0); const { dt, valid } = shotMaskDT(A, b0.as, k, W, H);
     for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) { let s = 0, n = 0; const ox = (b0.ax - A.ax) * k + dx, oy = (b0.ay - A.ay) * k + dy;
       for (let i = 0; i < pts.length; i += 2) { const x = Math.round(pts[i] - ox), y = Math.round(pts[i + 1] - oy); if (x < 0 || y < 0 || x >= W || y >= H) continue; const j = y * W + x; if (!valid[j]) continue; s += Math.min(dt[j], 10); n++; }
-      if (n > 150 && s / n < best.s) best = { s: s / n, ax: A.ax + ox / k, ay: A.ay + oy / k, as: b0.as }; }
+      if (n > 150 && s / n < best.s) best = { s: s / n, z: b0.z, ax: A.ax + ox / k, ay: A.ay + oy / k, as: b0.as }; }
     return best; };
   if (opt.list) return per.filter(p => isFinite(p.s)).slice(0, opt.list).map(fine);
   return per.length && isFinite(per[0].s) ? fine(per[0]) : null; }
@@ -776,25 +785,43 @@ function priorFix(res, A) {
   const a = map.project([p0[1], p0[0]]), bb = map.project([p0[1] + best.v[1], p0[0] + best.v[0]]);
   const A2 = { ax: A.ax + (bb.x - a.x), ay: A.ay + (bb.y - a.y), as: A.as };
   return { res: { out: res.out.map(o => ({ c: shifted(o, best.v), st: o.st })), purity: res.purity, n: res.n }, A: A2, fixed: true, agree: best.r }; }
-const WIDE = (() => { const s = []; for (let f = 0.78; f <= 1.3; f *= 1.045) s.push(f); return s; })();
-async function wideAlign(A, minP = 0.8) { // 広く探す：ズームの違い±25%、位置のズレ±150pxまで。道路の重なり（s：小さいほど良い）で選ぶ
-  const cands = await roadAlign(A, { scales: WIDE, R: 150, wide: true, list: 8 }); let best = null; const log = [];
-  for (const c of (cands || [])) { if (!isFinite(c.s) || c.s > 5.5) continue; const B = { ax: c.ax, ay: c.ay, as: c.as }; const s = snap(B, null, 3, [1]); const p = s ? s.p : 0; log.push([+c.s.toFixed(2), +p.toFixed(3), +c.as.toFixed(3)]);
-    if (p < minP) continue; if (!best || c.s < best.s) best = { p, s: c.s, ax: s ? s.ax : B.ax, ay: s ? s.ay : B.ay, as: B.as }; }
+const WIDE = (() => { const s = []; for (let f = 0.5; f <= 2.01; f *= 1.06) s.push(f); return s; })();
+// 六角形の格子が本当に重なっているか：半マスずらすと一致度がはっきり下がる＝重なっている（違う場所・違う縮尺だと下がらない）
+function latticeDrop(A) { const cs = cellsInView(A); if (cs.length < 8) return 0; const k = Math.max(1, Math.ceil(cs.length / 300)); const geo = cellGeom(cs.filter((_, i) => i % k === 0));
+  const r0 = geo[0].r / 0.78, p0 = classifyCells(geo, A).purity; let sh = 0;
+  for (let j = 0; j < 6; j++) { const t = j * Math.PI / 3, d = r0 * 0.87; sh += classifyCells(geo, { ax: A.ax + d * Math.cos(t), ay: A.ay + d * Math.sin(t), as: A.as }).purity; }
+  return p0 - sh / 6; }
+// 縮尺を六角形の大きさから決める（道路より確実）：いろいろな倍率で格子を重ねてみて、半マスずらしたときの差が一番大きい倍率
+async function scaleByLattice(A) { let best = { drop: -1 }; const tryF = f => { const B = { ax: A.ax, ay: A.ay, as: A.as * f }; const s = snap(B, null, null, [1]); if (!s) return; B.ax = s.ax; B.ay = s.ay; const dr = latticeDrop(B); if (dr > best.drop) best = { drop: dr, p: s.p, f, ax: B.ax, ay: B.ay, as: B.as }; };
+  for (let f = 0.5; f <= 2.01; f *= 1.04) { tryF(f); await new Promise(r => setTimeout(r, 0)); }
+  const f0 = best.f; if (f0) for (const g of [0.97, 0.98, 0.99, 1.01, 1.02, 1.03]) tryF(f0 * g);
+  return best; }
+async function wideAlign(A, minP = 0.8) { // 広く探す：ズームの違い×0.5〜×2、位置のズレ±170pxまで
+  // ①六角形の大きさで縮尺を決める → ②その縮尺で道路の形から位置の候補 → ③格子が重なるか確かめて一番確かなもの → ④道路で仕上げ
+  const sl = await scaleByLattice(A); const scales = sl.drop >= 0.03 ? [0.97, 0.985, 1, 1.015, 1.03].map(g => g * sl.f) : WIDE;
+  const c1 = await roadAlign(A, { scales, R: 170, wide: true, list: 12, k: 0.5 }); const log = [['lattice', +(sl.f || 0).toFixed(3), +(sl.drop || 0).toFixed(3)]]; let best = null;
+  for (const c of (c1 || [])) { if (!isFinite(c.s)) continue; const B = { ax: c.ax, ay: c.ay, as: c.as }; const s = snap(B, null, null, [1]); if (!s) continue;
+    Object.assign(B, { ax: s.ax, ay: s.ay }); const dr = latticeDrop(B); log.push([+(c.z || 0).toFixed(2), +s.p.toFixed(3), +B.as.toFixed(3), +dr.toFixed(3)]);
+    if (s.p < minP || dr < 0.03) continue; const v = (c.z || 0) + 40 * dr; if (!best || v > best.v) best = { v, p: s.p, ax: B.ax, ay: B.ay, as: B.as, drop: dr };
+    await new Promise(r => setTimeout(r, 0)); }
+  if (best) { try { const r = await roadAlign(best, { scales: [0.985, 1, 1.015], R: 8 }); if (r && isFinite(r.s)) { const B = { ax: r.ax, ay: r.ay, as: r.as }; const s = snap(B, null, 3, [1]); if (s) Object.assign(B, { ax: s.ax, ay: s.ay });
+      const dr = latticeDrop(B); if (dr >= best.drop * 0.8) Object.assign(best, B, { drop: dr, p: s ? s.p : best.p }); best.s = r.s; } } catch (e) {} if (best.s == null) best.s = 1; }
   if (window.__bnDebug) window.__alignLog = log; return best; }
-async function autoAlign(A, opt = {}) { let how = '', p1 = 0, s1 = Infinity; const A1 = { ax: A.ax, ay: A.ay, as: A.as };
-  try { const r = await roadAlign(A1); if (r && isFinite(r.s) && r.s < 4.5) { Object.assign(A1, { ax: r.ax, ay: r.ay, as: r.as }); how = 'road'; s1 = r.s; } } catch (e) {}
+async function autoAlign(A, opt = {}) { // まず手で合わせた近く（縮尺±4%・1〜2マス）を道路で詰める。だめなときだけ広く探す
+  let how = '', p1 = 0, s1 = Infinity, wide = false; const A1 = { ax: A.ax, ay: A.ay, as: A.as };
+  const NAR = []; for (let f = 0.88; f <= 1.121; f += 0.02) NAR.push(+f.toFixed(2)); // 目で合わせた縮尺の±12%
+  try { const r = await roadAlign(A1, { scales: NAR }); if (r && isFinite(r.s) && r.s < 4.5) { Object.assign(A1, { ax: r.ax, ay: r.ay, as: r.as }); how = 'road'; s1 = r.s; } } catch (e) {}
   if (!how) { const e = edgeAlign(A1); if (e && isFinite(e.s)) { Object.assign(A1, { ax: e.ax, ay: e.ay, as: e.as }); how = 'edge'; } }
   const b = how === 'road' ? snap(A1, null, 3, [1]) : snap(A1); if (b) { Object.assign(A1, { ax: b.ax, ay: b.ay, as: b.as }); p1 = b.p; }
-  // 手で合わせきれていなくても大丈夫なように、ズームと位置を広めにも探して、道路の重なりが良いほうを使う
-  $('#impMsg').textContent = 'ズームと位置を広めに探しています…';
-  try { const w = await wideAlign(A, 0.85); if (w && (w.s < s1 - 0.1 || p1 < 0.85)) { Object.assign(A1, { ax: w.ax, ay: w.ay, as: w.as }); p1 = w.p; s1 = w.s; how = 'road'; } } catch (e) {}
+  if (!(how === 'road' && p1 >= 0.9) && !opt.noWide) { $('#impMsg').textContent = 'ズームと位置を広めに探しています…';
+    try { const w = await wideAlign(A, 0.85); if (w && w.p > p1) { Object.assign(A1, { ax: w.ax, ay: w.ay, as: w.as }); p1 = w.p; s1 = w.s; how = 'road'; wide = true; } } catch (e) {} }
   Object.assign(A, { ax: A1.ax, ay: A1.ay, as: A1.as });
   let res = classifyCells(cellGeom(cellsInView(A)), A, null, true);
   const pf = priorFix(res, A); if (pf.fixed) { res = pf.res; A.ax = pf.A.ax; A.ay = pf.A.ay; }
-  return { res, purity: p1 || res.purity, how, fixed: !!pf.fixed, s: s1 }; }
+  return { res, purity: p1 || res.purity, how, fixed: !!pf.fixed, s: s1, wide }; }
 function drawImpCells(res) { const W = window.innerWidth, H = window.innerHeight, dpr = window.devicePixelRatio || 1; impCv.width = W * dpr; impCv.height = H * dpr; impCv.style.width = W + 'px'; impCv.style.height = H + 'px';
   const x = impCv.getContext('2d'); x.scale(dpr, dpr); x.clearRect(0, 0, W, H); if (!res) return;
+  if (!IMP.running) { x.lineWidth = 1; x.strokeStyle = 'rgba(255,40,140,.55)'; for (const o of res.out) { const b = h3.cellToBoundary(o.c); x.beginPath(); b.forEach((q, i) => { const p = map.project([q[1], q[0]]); i ? x.lineTo(p.x, p.y) : x.moveTo(p.x, p.y); }); x.closePath(); x.stroke(); } }
   for (const o of res.out) { if (o.st === 'mixed') continue; const b = h3.cellToBoundary(o.c); x.beginPath(); b.forEach((q, i) => { const p = map.project([q[1], q[0]]); i ? x.lineTo(p.x, p.y) : x.moveTo(p.x, p.y); }); x.closePath();
     x.fillStyle = o.st === 'fog' ? 'rgba(47,107,255,.28)' : 'rgba(34,197,94,.30)'; x.fill(); x.strokeStyle = o.st === 'fog' ? 'rgba(47,107,255,.9)' : 'rgba(22,163,74,.9)'; x.lineWidth = 1.5; x.stroke(); } }
 async function loadImage(file) { const url = URL.createObjectURL(file); const im = new Image(); im.src = url; await im.decode(); const c = document.createElement('canvas'); c.width = im.naturalWidth; c.height = im.naturalHeight;
@@ -809,22 +836,36 @@ async function nextImport() {
   impImg.style.opacity = $('#impOp').value / 100; $('#impOk').disabled = false; $('#impSnap').disabled = false;
   const n = IMP.total - IMP.queue.length;
   $('#impTitle').textContent = `位置を合わせる（${n}/${IMP.total}）` + (IMP.isVideo ? '・画面録画' : ''); $('#impQuit').textContent = 'やめる';
-  $('#impMsg').textContent = '地図をだいたい同じ場所に動かして「自動で合わせる」。ズームや位置が少しずれていても、道路の形で自動で探す。';
+  $('#impMsg').textContent = '地図を動かして、だいたい同じ場所・同じ大きさにする（ピンクの線＝このアプリの六角形。Bumpの六角形の境目に重なるとぴったり）。そのあと「自動で合わせる」。';
   try {
     if (IMP.isVideo) await loadVideoFirst(f);
     else { const r = await loadImage(f); Object.assign(IMP, { w: r.w, h: r.h, data: r.data, cv: r.cv }); impImg.src = r.url; }
-    impApply();
+    impApply(); drawGrid();
   } catch (e) { toast('読み込めなかった：' + (e.message || e), 3000); nextImport(); }
 }
-map.on('move', () => { if (impEl.classList.contains('on')) drawImpCells(null); });
+// 位置合わせ中は、このアプリの六角形の格子（細い線）を重ねて見せる：Bumpの六角形の境目と重ねれば、手でもぴったり合わせられる
+let gridRaf = 0;
+function drawGrid() { const W = window.innerWidth, H = window.innerHeight, dpr = window.devicePixelRatio || 1; impCv.width = W * dpr; impCv.height = H * dpr; impCv.style.width = W + 'px'; impCv.style.height = H + 'px';
+  const x = impCv.getContext('2d'); x.scale(dpr, dpr); x.clearRect(0, 0, W, H); const b = map.getBounds();
+  const ring = [[b.getNorth(), b.getWest()], [b.getNorth(), b.getEast()], [b.getSouth(), b.getEast()], [b.getSouth(), b.getWest()], [b.getNorth(), b.getWest()]];
+  let cells = []; try { cells = h3.polygonToCells(ring, 10); } catch (e) {} if (!cells.length || cells.length > 4000) return;
+  const c0 = h3.cellToBoundary(cells[0]), p0 = map.project([c0[0][1], c0[0][0]]), p1 = map.project([c0[1][1], c0[1][0]]); if (Math.hypot(p1.x - p0.x, p1.y - p0.y) < 5) return;
+  x.lineWidth = 1; x.strokeStyle = 'rgba(255,40,140,.75)';
+  for (const c of cells) { const bd = h3.cellToBoundary(c); x.beginPath(); bd.forEach((q, i) => { const p = map.project([q[1], q[0]]); i ? x.lineTo(p.x, p.y) : x.moveTo(p.x, p.y); }); x.closePath(); x.stroke(); } }
+map.on('move', () => { if (!impEl.classList.contains('on') || IMP.running) return; cancelAnimationFrame(gridRaf); gridRaf = requestAnimationFrame(drawGrid); });
 $('#impSnap').addEventListener('click', async () => { const btn = $('#impSnap'); btn.disabled = true; $('#impMsg').textContent = '道路の形で位置を探しています…';
   try { const r = await autoAlign(IMP); impApply(); drawImpCells(r.res); IMP.last = r.res;
+    const hf = hexFrac(IMP); if (hf < MIN_HEX) { IMP.last = { out: [], tooFar: true }; drawImpCells(null); $('#impOk').disabled = true;
+      $('#impMsg').textContent = `このスクショは引きすぎ（六角形が小さい）。引いた画面は、塗れていない所まで塗れて見えるので取り込まない。六角形が指先くらいになるまで拡大したスクショで。`; return; }
+    $('#impOk').disabled = false;
     const nf = r.res.out.filter(o => o.st === 'fog').length, nc = r.res.out.filter(o => o.st === 'clear').length;
-    $('#impMsg').textContent = r.purity > 0.9 ? `合った（一致度${Math.round(r.purity * 100)}%${r.how === 'road' ? '・道路で確認' : ''}${r.fixed ? '・前の記録で1マス補正' : ''}）。緑＝塗り済み${nc}マス、青＝霧${nf}マス。よければ「取り込む」。`
+    $('#impMsg').textContent = r.purity > 0.9 ? `${r.wide ? '大きくずれていたので広く探した。特によく確認して。' : ''}合わせた（一致度${Math.round(r.purity * 100)}%${r.fixed ? '・前の記録で1マス補正' : ''}）。Bumpの六角形とピンクの線、道どうしが重なっているか目で確認して。緑＝塗り済み${nc}マス、青＝霧${nf}マス。よければ「取り込む」。`
       : `合わせきれていないかも（一致度${Math.round(r.purity * 100)}%）。地図をスクショにもう少し近づけて、もう一回「自動で合わせる」。`;
   } catch (e) { $('#impMsg').textContent = '位置合わせに失敗：' + e.message; } finally { btn.disabled = false; } });
 $('#impOk').addEventListener('click', async () => {
   if (IMP.isVideo) { await runVideo(); return; }
+  if (IMP.last && IMP.last.tooFar) return;
+  if (hexFrac(IMP) < MIN_HEX) { $('#impMsg').textContent = '引きすぎの画像なので取り込まない。拡大したスクショで。'; return; }
   const res = IMP.last && IMP.last.out.length ? IMP.last : classifyCells(cellGeom(cellsInView(IMP)), IMP, null, true);
   const P = res.out.filter(o => o.st === 'clear').map(o => o.c), F = res.out.filter(o => o.st === 'fog').map(o => o.c);
   const r = applyStatus(P, F); IMP.sumP += r.np; IMP.sumF += F.length; IMP.sumN += P.length + F.length; IMP.lastBatch = (IMP.lastBatch || []).concat(res.out); IMP.last = null;
@@ -859,10 +900,10 @@ function trackShift(prev, cur, w, h, guess, reg) { // 基準コマ→今のコ�
     const y0 = Math.floor(A.H * (reg ? reg[0] : 0.12)), y1 = Math.floor(A.H * (reg ? reg[1] : 0.78)), x0 = Math.floor(A.W * 0.06), x1 = Math.floor(A.W * 0.80), stp = f >= 4 ? 1 : 2;
     for (let dy = cy - R; dy <= cy + R; dy++) for (let dx = cx - R; dx <= cx + R; dx++) { let s = 0, n = 0;
       for (let y = y0; y < y1; y += stp) { const yy = y + dy; if (yy < 0 || yy >= B.H) continue; for (let x = x0; x < x1; x += stp) { const xx = x + dx; if (xx < 0 || xx >= B.W) continue; s += Math.abs(A.g[y * A.W + x] - B.g[yy * B.W + xx]); n++; } }
-      if (n > 300) { s /= n; if (s < best[0]) best = [s, dx, dy]; } } return best; };
+      if (n > 300) { s /= n; if (f >= 16) s += 0.15 * Math.hypot(dx - cx, dy - cy); if (s < best[0]) best = [s, dx, dy]; } } return best; }; // 粗い段階では予想位置から遠いほど少し不利に
   const g = guess || [0, 0]; let r;
   if (reg) { r = search(4, Math.round(g[0] / 4), Math.round(g[1] / 4), 3); r = search(2, r[1] * 2, r[2] * 2, 2); r = search(1, r[1] * 2, r[2] * 2, 2); }
-  else { r = search(8, Math.round(g[0] / 8), Math.round(g[1] / 8), 16); r = search(4, r[1] * 2, r[2] * 2, 2); r = search(2, r[1] * 2, r[2] * 2, 2); r = search(1, r[1] * 2, r[2] * 2, 2); }
+  else { r = search(16, Math.round(g[0] / 16), Math.round(g[1] / 16), 16); r = search(8, r[1] * 2, r[2] * 2, 2); r = search(4, r[1] * 2, r[2] * 2, 2); r = search(2, r[1] * 2, r[2] * 2, 2); r = search(1, r[1] * 2, r[2] * 2, 2); } // 1/16の粗さで±256pxまで探してから細かく
   return { dx: r[1], dy: r[2], err: r[0] }; }
 function scaleTrack(key, cur, w, h) { // ズームが変わったとき：基準コマ→今のコマの「倍率と移動」を画像どうしで測る
   const run = (f, scales, cx, cy, R, stp) => { const A = grayDown(key, w, h, f), B = grayDown(cur, w, h, f), mx = A.W / 2, my = A.H / 2; let best = [Infinity, 1, cx, cy];
@@ -881,75 +922,87 @@ function zoomChange(key, cur, w, h, tr) { // 上と下で動きが違えば、�
 function rebase(A0, D) { // 今のコマの真ん中へ地図を動かして、基準を今のコマに付け替える（遠くまでスクロールしてもズレがたまらない）
   const [X, Y] = imgToScr(IMP.w / 2 + D[0], IMP.h / 2 + D[1], A0); map.panBy([X - window.innerWidth / 2, Y - window.innerHeight / 2], { duration: 0 });
   return { ax: 0, ay: 0, as: A0.as }; }
-async function relock(A, ds) { // 道路の形で数pxの誤差を直す（ds：倍率も±ds探す）
-  try { const r = await roadAlign(A, { scales: ds ? [1 - ds, 1 - ds / 2, 1, 1 + ds / 2, 1 + ds] : [1], R: ds ? 30 : 18 }); if (r && isFinite(r.s) && r.s < 4.5) Object.assign(A, { ax: r.ax, ay: r.ay, as: r.as }); } catch (e) {}
+async function relock(A, ds) { // 道路で数pxの誤差を直す。ただし六角形の重なりが良くなる小さな修正だけ採用（変な所へ飛ばない）
+  const p0 = classifyCells(cellGeom(cellsInView(A).filter((_, i) => i % 2 === 0).slice(0, 240)), A).purity;
+  try { const r = await roadAlign(A, { scales: ds ? [1 - ds, 1 - ds / 2, 1, 1 + ds / 2, 1 + ds] : [1], R: ds ? 30 : 12 });
+    if (r && isFinite(r.s) && r.s < 4.5 && Math.hypot(r.ax - A.ax, r.ay - A.ay) <= (ds ? 30 : 8)) { const B = { ax: r.ax, ay: r.ay, as: r.as };
+      const p1 = classifyCells(cellGeom(cellsInView(B).filter((_, i) => i % 2 === 0).slice(0, 240)), B).purity; if (p1 >= p0 - 0.005) Object.assign(A, B); } } catch (e) {}
   const s = snap(A, null, 3, [1]); if (s && s.p >= 0.8) Object.assign(A, { ax: s.ax, ay: s.ay }); return A; }
 async function reacquire(A0, D) { // 見失ったとき（ズームを変えた・速すぎた）：道路の形で探し直す
-  const A = rebase(A0, D), z0 = map.getZoom();
-  for (const z of [0, -0.7, 0.7]) { if (!IMP.running) break; if (z) map.jumpTo({ zoom: z0 + z });
-    try { const w = await wideAlign({ ax: 0, ay: 0, as: A.as }, 0.86); if (w && w.s < 4.5) return { ax: w.ax, ay: w.ay, as: w.as }; } catch (e) {} }
-  map.jumpTo({ zoom: z0 }); return null; }
+  const A = rebase(A0, D);
+  try { const w = await wideAlign({ ax: 0, ay: 0, as: A.as }, 0.86); if (w && w.s < 4.5) return { ax: w.ax, ay: w.ay, as: w.as }; } catch (e) {}
+  return null; }
 function drawVotes(votes) { const out = []; for (const [c, v] of votes) if (v[0] !== v[1]) out.push({ c, st: v[1] > v[0] ? 'clear' : 'fog' }); drawImpCells({ out }); }
 async function runVideo() {
   if (IMP.running) return; IMP.running = true; const msg = t => { $('#impMsg').textContent = t; }; $('#impOk').disabled = true; $('#impSnap').disabled = true;
   if (!IMP.last) { msg('最初のコマの位置を合わせています…'); const r = await autoAlign(IMP); impApply();
     if (r.purity < 0.85) { msg(`最初のコマが地図と合わない（一致度${Math.round(r.purity * 100)}%）。地図をもう少し近づけてから「取り込む」。`); IMP.running = false; $('#impOk').disabled = false; $('#impSnap').disabled = false; return; } }
   impImg.style.opacity = 0; $('#impQuit').textContent = 'ここで止める'; // 録画中は読み取ったマスだけを表示
+  let far = 0, wet = 0; const okZoom = (A, D) => hexFrac(A, D) >= MIN_HEX;
   const votes = new Map(); const vote = res => { for (const o of res.out) { if (o.st === 'mixed') continue; const v = votes.get(o.c) || [0, 0]; v[o.st === 'fog' ? 0 : 1]++; votes.set(o.c, v); } };
   let A0 = { ax: IMP.ax, ay: IMP.ay, as: IMP.as };
-  vote(classifyCells(cellGeom(cellsInView(A0)), A0, null, true)); drawVotes(votes);
-  let key = IMP.data, keyD = [0, 0], D = [0, 0], last = [0, 0], lost = 0, tries = 0, used = 1, reacq = 0, lostAll = 0, lostN = 0, skipped = 0, skipTotal = 0, errs = [], errMed = 4, zooms = 0; const dur = vid.duration || 0; let stepT = 0.25;
+  if (okZoom(A0)) vote(classifyCells(cellGeom(cellsInView(A0)), A0, null, true)); else far++; drawVotes(votes);
+  let key = IMP.data, keyD = [0, 0], D = [0, 0], last = [0, 0], lost = 0, tries = 0, used = 1, reacq = 0, lostAll = 0, lostN = 0, skipped = 0, skipTotal = 0, errs = [], errMed = 4, zooms = 0, lostAt = 0, fine = 0, lastStep = 0.35; const dur = vid.duration || 0; let stepT = 0.25;
   for (let t = 0.05 + stepT; t < dur; t += stepT) {
-    const mv = Math.hypot(last[0], last[1]); stepT = lost ? 0.25 : mv > 80 ? 0.15 : mv > 40 ? 0.25 : 0.35; // 速く動いている所は細かく読む
+    const stepUsed = stepT, mvN = Math.hypot(last[0], last[1]) / Math.max(0.05, lastStep) * 0.35; // 0.35秒あたりの動き（px）
+    stepT = fine > 0 ? (fine--, 0.034) : lost ? 0.25 : mvN > 400 ? 0.034 : mvN > 160 ? 0.05 : mvN > 80 ? 0.12 : mvN > 40 ? 0.22 : 0.33; // 速く動いている所は細かく読む
+    const retry = () => { if (stepUsed > 0.04) { t -= stepUsed; fine = 12; stepT = 0.034; return true; } return false; }; // 追えなかったら、少し戻って細かく読み直す
     if (!IMP.running) break;
     await seekTo(t); const cur = grabFrame(); setFrame(cur);
     const pct = Math.min(100, Math.round(t / dur * 100));
     if (lost) { // 見失い中
-      if (++tries > 10) { lostAll = 1; break; }
+      if (++tries > 6) { lostAll = 1; break; } // 見つからない → ここまでで終わり（違う場所に当てはめて間違ったデータを入れないため）
       msg(`見失ったので道路の形で探し直し中…（${pct}%）`); D = [D[0] + last[0], D[1] + last[1]]; last = [last[0] * 0.5, last[1] * 0.5];
+      if (waterFrac() > 0.55) { wet++; continue; } // 海・探索率の画面などは飛ばす
       const A = await reacquire(A0, D); if (!A) continue;
       const fr = classifyCells(cellGeom(cellsInView(A)), A, null, true); let an = 0, aa = 0;
       for (const o of fr.out) { if (o.st === 'mixed') continue; const v = votes.get(o.c); if (!v || v[0] === v[1]) continue; an++; if ((v[1] > v[0]) === (o.st === 'clear')) aa++; }
-      if (an >= 12 && aa / an < 0.85) continue; // 見つけた場所がそれまでの結果と合わない → 違う場所。次のコマで探す
-      A0 = A; D = [0, 0]; key = cur; keyD = [0, 0]; last = [0, 0]; lost = 0; tries = 0; reacq++; used++; errs = [];
-      vote(fr); drawVotes(votes); continue;
+      if (an < 25 || aa / an < 0.9) continue; // それまでに読んだマスと重なって、しかも一致するときだけ採用（重ならない＝確かめようがないので使わない）
+      A0 = A; D = [0, 0]; key = cur; keyD = [0, 0]; last = [0, 0]; lastStep = 0.35; lost = 0; tries = 0; reacq++; used++; errs = [];
+      if (window.__bnDebug) { const [X, Y] = imgToScr(IMP.w / 2, IMP.h / 2, A0); const c = map.unproject([X, Y]); (window.__vidLog = window.__vidLog || []).push(['reacq', +t.toFixed(2), +c.lat.toFixed(4), +c.lng.toFixed(4), +A0.as.toFixed(3)]); }
+      if (okZoom(A0)) vote(fr); else far++; drawVotes(votes); continue;
     }
-    const pred = [D[0] + last[0], D[1] + last[1]];
+    const kk = stepUsed / Math.max(0.05, lastStep), pred = [D[0] + last[0] * kk, D[1] + last[1] * kk];
     const tr = trackShift(key, cur, IMP.w, IMP.h, [keyD[0] - pred[0], keyD[1] - pred[1]]);
-    const zc = zoomChange(key, cur, IMP.w, IMP.h, tr), errLim = Math.max(10, 2.5 * errMed);
-    if (Math.abs(zc) > 0.012) { // ズームが変わった → 倍率を測って付け替える（だめなら道路の形で探し直す）
-      const z = scaleTrack(key, cur, IMP.w, IMP.h);
-      if (z.err <= errLim * 1.6) { const c = [IMP.w / 2, IMP.h / 2], pc = [c[0] - z.tx / z.s + keyD[0], c[1] - z.ty / z.s + keyD[1]];
+    const zc = zoomChange(key, cur, IMP.w, IMP.h, tr), errLim = Math.max(18, 3 * errMed);
+    if (window.__bnDebug) (window.__vidLog = window.__vidLog || []).push(['tr', +t.toFixed(2), +stepUsed.toFixed(2), tr.dx, tr.dy, +tr.err.toFixed(1), +errLim.toFixed(1), +zc.toFixed(3), Math.round(pred[0]), Math.round(pred[1])]);
+    if (Math.abs(zc) > 0.015) { // ズームが変わったかも → 倍率を測る。拡大縮小で説明できるときだけ付け替える（速いスクロールのブレと区別）
+      const z = scaleTrack(key, cur, IMP.w, IMP.h); if (window.__bnDebug) (window.__vidLog = window.__vidLog || []).push(['zoom', +t.toFixed(2), +zc.toFixed(4), +z.s.toFixed(3), Math.round(z.err), Math.round(errLim), Math.round(tr.err)]);
+      const zoomOk = z.s > 0.6 && z.s < 1.67 && Math.abs(Math.log(z.s)) > 0.015 && z.err <= errLim * 1.6 && z.err < 0.85 * tr.err;
+      if (zoomOk) { const c = [IMP.w / 2, IMP.h / 2], pc = [c[0] - z.tx / z.s + keyD[0], c[1] - z.ty / z.s + keyD[1]];
         const [X, Y] = imgToScr(pc[0], pc[1], A0); map.panBy([X - window.innerWidth / 2, Y - window.innerHeight / 2], { duration: 0 });
         const A = await relock({ ax: 0, ay: 0, as: A0.as / z.s }, 0.03);
-        A0 = A; D = [0, 0]; key = cur; keyD = [0, 0]; last = [0, 0]; errs = []; zooms++;
-        const fr = classifyCells(cellGeom(cellsInView(A0)), A0, null, true); vote(fr); used++; drawVotes(votes); continue; }
-      lost = 1; tries = 0; lostN++; continue; }
-    if (tr.err > errLim) { lost = 1; tries = 0; lostN++; continue; } // 速すぎて追えない → 道路の形で探し直す
+        A0 = A; D = [0, 0]; key = cur; keyD = [0, 0]; last = [0, 0]; lastStep = 0.35; errs = []; zooms++;
+        if (okZoom(A0)) { const fr = classifyCells(cellGeom(cellsInView(A0)), A0, null, true); vote(fr); used++; } else far++; drawVotes(votes); continue; }
+      if (tr.err > errLim) { if (retry()) continue; lost = 1; tries = 0; lostN++; lostAt = t; continue; } }
+    if (tr.err > errLim) { if (retry()) continue; lost = 1; tries = 0; lostN++; lostAt = t; continue; } // 速すぎて追えない
     errs.push(tr.err); if (errs.length > 15) errs.shift(); errMed = errs.slice().sort((p, q) => p - q)[errs.length >> 1];
     const Dn = [keyD[0] - tr.dx, keyD[1] - tr.dy];
     // コマの追跡（画像のズレ測定）を信じる。六角形の境目チェックで明らかに悪いときだけ微調整
     let Dc = Dn, p0 = tr.err <= 40 ? classifyCells(cellGeom(cellsInView(A0, Dn).filter((_, i) => i % 2 === 0).slice(0, 240)), A0, Dn).purity : 0;
     if (p0 < 0.9 && tr.err <= 40) { const s = snap(A0, Dn, 6, [1]); if (s && s.p >= 0.88 && s.p - p0 > 0.04) { const sc = impLayout().sc * A0.as; Dc = [Dn[0] + (s.ax - A0.ax) / sc, Dn[1] + (s.ay - A0.ay) / sc]; p0 = s.p; } }
-    if (p0 < 0.82) { lost = 1; tries = 0; lostN++; continue; }
+    if (p0 < 0.82) { if (retry()) continue; lost = 1; tries = 0; lostN++; lostAt = t; continue; }
     const s = { p: p0 };
-    last = [Dc[0] - D[0], Dc[1] - D[1]]; D = Dc;
+    last = [Dc[0] - D[0], Dc[1] - D[1]]; lastStep = stepUsed; D = Dc;
+    if (!okZoom(A0, D)) { far++; if (window.__bnDebug) (window.__vidLog = window.__vidLog || []).push(['far', +t.toFixed(2), +hexFrac(A0, D).toFixed(4), +A0.as.toFixed(3)]); if (Math.hypot(D[0] - keyD[0], D[1] - keyD[1]) > IMP.h * 0.12) { A0 = await relock(rebase(A0, D)); D = [0, 0]; key = cur; keyD = [0, 0]; } continue; } // 引きすぎのコマは位置だけ追う
     const fr = classifyCells(cellGeom(cellsInView(A0, D)), A0, D, true);
     // それまでに読んだ結果と食い違うコマ（ズレて読んだコマ）は使わない
     let an = 0, aa = 0; for (const o of fr.out) { if (o.st === 'mixed') continue; const v = votes.get(o.c); if (!v || v[0] + v[1] < 1 || v[0] === v[1]) continue; an++; if ((v[1] > v[0]) === (o.st === 'clear')) aa++; }
     if (window.__bnDebug) (window.__vidLog = window.__vidLog || []).push([+t.toFixed(2), Math.round(D[0]), Math.round(D[1]), +(s.p).toFixed(3), an, an ? +(aa / an).toFixed(3) : null, Math.round(tr.err), +zc.toFixed(4)]);
-    if (an >= 20 && aa / an < 0.9) { skipped++; skipTotal++; if (skipped >= 3) { lost = 1; tries = 0; lostN++; skipped = 0; } continue; }
+    if (an >= 20 && aa / an < 0.9) { skipped++; skipTotal++; if (skipped >= 3) { lost = 1; tries = 0; lostN++; skipped = 0; lostAt = t; } continue; }
     skipped = 0; used++; vote(fr);
-    if (Math.hypot(D[0] - keyD[0], D[1] - keyD[1]) > IMP.h * 0.18) { A0 = await relock(rebase(A0, D)); D = [0, 0]; key = cur; keyD = [0, 0]; }
+    if (Math.hypot(D[0] - keyD[0], D[1] - keyD[1]) > IMP.h * 0.12) { A0 = await relock(rebase(A0, D)); D = [0, 0]; key = cur; keyD = [0, 0]; }
     if (used % 3 === 0) drawVotes(votes);
-    msg(`画面録画を読み取り中… ${pct}%（${votes.size}マス${zooms ? `・ズーム変更${zooms}回` : ''}${reacq ? `・${reacq}回探し直した` : ''}）`);
+    msg(`画面録画を読み取り中… ${pct}%（${votes.size}マス${far ? `・引きすぎで読まない${far}コマ` : ''}${zooms ? `・ズーム変更${zooms}回` : ''}${reacq ? `・${reacq}回探し直した` : ''}）`);
     await new Promise(r => setTimeout(r, 0));
   }
-  const P = [], F = []; for (const [c, v] of votes) { if (v[1] > v[0]) P.push(c); else if (v[0] > v[1]) F.push(c); }
-  window.__vidStat = { used, reacq, lostN, lostAll, skipTotal, zooms };
+  // 塗り済みは「霧に見えたコマがない（または5倍以上の差）」ときだけ。少しでも霧に見えたら霧扱い（塗れてないのに塗れた判定を防ぐ）
+  const P = [], F = []; for (const [c, v] of votes) { if (v[1] > 0 && (v[0] === 0 || v[1] >= 5 * v[0])) P.push(c); else if (v[0] > 0) F.push(c); }
+  window.__vidStat = { used, reacq, lostN, lostAll, skipTotal, zooms, far, wet };
   const r = applyStatus(P, F); IMP.sumP += r.np; IMP.sumF += F.length; IMP.sumN += P.length + F.length;
   IMP.lastBatch = (IMP.lastBatch || []).concat(P.map(c => ({ c, st: 'clear' })), F.map(c => ({ c, st: 'fog' })));
-  IMP.running = false; if (lostAll) IMP.note = '途中から位置を見失ったので、そこまでの分を取り込んだ'; nextImport();
+  const notes = []; if (far) notes.push(`引きすぎのコマ${far}枚は読まなかった`); if (lostAll) notes.push(`${Math.round(lostAt)}秒あたりで速く動かして位置を見失ったので、そこまでの分だけ取り込んだ`);
+  IMP.running = false; IMP.note = notes.join('・'); nextImport();
 }
 // 学習：取り込んだ結果と、このアプリで走った記録を比べて「塗れる距離」を調整
 function learnFromImports() {
