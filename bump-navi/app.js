@@ -195,7 +195,7 @@ $('#bFog').addEventListener('click', () => { fogOn = !fogOn; $('#bFog').setAttri
 let worker = null, reqId = 0; const pending = new Map();
 function getWorker() {
   if (worker) return worker;
-  worker = new Worker('worker.js?v=3.2.0');
+  worker = new Worker('worker.js?v=3.3.0');
   worker.onmessage = ev => { const m = ev.data;
     if (m.type === 'progress') { $('#busyMsg').textContent = m.msg; if (m.pct != null) $('#prog i').style.width = m.pct + '%'; return; }
     const p = pending.get(m.id); if (!p) return; pending.delete(m.id);
@@ -900,7 +900,7 @@ function trackShift(prev, cur, w, h, guess, reg) { // 基準コマ→今のコ�
     const y0 = Math.floor(A.H * (reg ? reg[0] : 0.12)), y1 = Math.floor(A.H * (reg ? reg[1] : 0.78)), x0 = Math.floor(A.W * 0.06), x1 = Math.floor(A.W * 0.80), stp = f >= 4 ? 1 : 2;
     for (let dy = cy - R; dy <= cy + R; dy++) for (let dx = cx - R; dx <= cx + R; dx++) { let s = 0, n = 0;
       for (let y = y0; y < y1; y += stp) { const yy = y + dy; if (yy < 0 || yy >= B.H) continue; for (let x = x0; x < x1; x += stp) { const xx = x + dx; if (xx < 0 || xx >= B.W) continue; s += Math.abs(A.g[y * A.W + x] - B.g[yy * B.W + xx]); n++; } }
-      if (n > 300) { s /= n; if (f >= 16) s += 0.15 * Math.hypot(dx - cx, dy - cy); if (s < best[0]) best = [s, dx, dy]; } } return best; }; // 粗い段階では予想位置から遠いほど少し不利に
+      if (n > 300) { s /= n; if (f >= 16) s += 0.3 * Math.hypot(dx - cx, dy - cy); if (s < best[0]) best = [s, dx, dy]; } } return best; }; // 粗い段階では予想位置から遠いほど少し不利に
   const g = guess || [0, 0]; let r;
   if (reg) { r = search(4, Math.round(g[0] / 4), Math.round(g[1] / 4), 3); r = search(2, r[1] * 2, r[2] * 2, 2); r = search(1, r[1] * 2, r[2] * 2, 2); }
   else { r = search(16, Math.round(g[0] / 16), Math.round(g[1] / 16), 16); r = search(8, r[1] * 2, r[2] * 2, 2); r = search(4, r[1] * 2, r[2] * 2, 2); r = search(2, r[1] * 2, r[2] * 2, 2); r = search(1, r[1] * 2, r[2] * 2, 2); } // 1/16の粗さで±256pxまで探してから細かく
@@ -922,11 +922,12 @@ function zoomChange(key, cur, w, h, tr) { // 上と下で動きが違えば、�
 function rebase(A0, D) { // 今のコマの真ん中へ地図を動かして、基準を今のコマに付け替える（遠くまでスクロールしてもズレがたまらない）
   const [X, Y] = imgToScr(IMP.w / 2 + D[0], IMP.h / 2 + D[1], A0); map.panBy([X - window.innerWidth / 2, Y - window.innerHeight / 2], { duration: 0 });
   return { ax: 0, ay: 0, as: A0.as }; }
-async function relock(A, ds) { // 道路で数pxの誤差を直す。ただし六角形の重なりが良くなる小さな修正だけ採用（変な所へ飛ばない）
-  const p0 = classifyCells(cellGeom(cellsInView(A).filter((_, i) => i % 2 === 0).slice(0, 240)), A).purity;
-  try { const r = await roadAlign(A, { scales: ds ? [1 - ds, 1 - ds / 2, 1, 1 + ds / 2, 1 + ds] : [1], R: ds ? 30 : 12 });
-    if (r && isFinite(r.s) && r.s < 4.5 && Math.hypot(r.ax - A.ax, r.ay - A.ay) <= (ds ? 30 : 8)) { const B = { ax: r.ax, ay: r.ay, as: r.as };
-      const p1 = classifyCells(cellGeom(cellsInView(B).filter((_, i) => i % 2 === 0).slice(0, 240)), B).purity; if (p1 >= p0 - 0.005) Object.assign(A, B); } } catch (e) {}
+async function relock(A, ds) { // 道路の形でズレを直す（ためたズレを1〜2マスでも戻せるよう±60px）。今の位置より道路の重なりがはっきり良くて、六角形の重なりも悪くならないときだけ採用
+  const pur = B => classifyCells(cellGeom(cellsInView(B).filter((_, i) => i % 2 === 0).slice(0, 240)), B).purity;
+  try { const p0 = pur(A), cur = await roadAlign(A, { scales: [1], R: 0 });
+    const r = await roadAlign(A, { scales: ds ? [1 - ds, 1 - ds / 2, 1, 1 + ds / 2, 1 + ds] : [0.98, 0.99, 1, 1.01, 1.02], R: 60 });
+    if (r && cur && isFinite(r.s) && isFinite(cur.s) && r.s < cur.s - 0.1) { const B = { ax: r.ax, ay: r.ay, as: r.as }; const s = snap(B, null, 3, [1]); if (s) Object.assign(B, { ax: s.ax, ay: s.ay });
+      if (pur(B) >= p0 - 0.01) { Object.assign(A, B); return A; } } } catch (e) {}
   const s = snap(A, null, 3, [1]); if (s && s.p >= 0.8) Object.assign(A, { ax: s.ax, ay: s.ay }); return A; }
 async function reacquire(A0, D) { // 見失ったとき（ズームを変えた・速すぎた）：道路の形で探し直す
   const A = rebase(A0, D);
@@ -966,6 +967,7 @@ async function runVideo() {
     const tr = trackShift(key, cur, IMP.w, IMP.h, [keyD[0] - pred[0], keyD[1] - pred[1]]);
     const zc = zoomChange(key, cur, IMP.w, IMP.h, tr), errLim = Math.max(18, 3 * errMed);
     if (window.__bnDebug) (window.__vidLog = window.__vidLog || []).push(['tr', +t.toFixed(2), +stepUsed.toFixed(2), tr.dx, tr.dy, +tr.err.toFixed(1), +errLim.toFixed(1), +zc.toFixed(3), Math.round(pred[0]), Math.round(pred[1])]);
+    if (stepUsed > 0.04 && (tr.err > Math.max(9, 2.5 * errMed) || Math.abs(zc) > 0.015) && retry()) continue; // 怪しい → 少し戻って細かく読み直す
     if (Math.abs(zc) > 0.015) { // ズームが変わったかも → 倍率を測る。拡大縮小で説明できるときだけ付け替える（速いスクロールのブレと区別）
       const z = scaleTrack(key, cur, IMP.w, IMP.h); if (window.__bnDebug) (window.__vidLog = window.__vidLog || []).push(['zoom', +t.toFixed(2), +zc.toFixed(4), +z.s.toFixed(3), Math.round(z.err), Math.round(errLim), Math.round(tr.err)]);
       const zoomOk = z.s > 0.6 && z.s < 1.67 && Math.abs(Math.log(z.s)) > 0.015 && z.err <= errLim * 1.6 && z.err < 0.85 * tr.err;
@@ -984,20 +986,23 @@ async function runVideo() {
     if (p0 < 0.82) { if (retry()) continue; lost = 1; tries = 0; lostN++; lostAt = t; continue; }
     const s = { p: p0 };
     last = [Dc[0] - D[0], Dc[1] - D[1]]; lastStep = stepUsed; D = Dc;
-    if (!okZoom(A0, D)) { far++; if (window.__bnDebug) (window.__vidLog = window.__vidLog || []).push(['far', +t.toFixed(2), +hexFrac(A0, D).toFixed(4), +A0.as.toFixed(3)]); if (Math.hypot(D[0] - keyD[0], D[1] - keyD[1]) > IMP.h * 0.12) { A0 = await relock(rebase(A0, D)); D = [0, 0]; key = cur; keyD = [0, 0]; } continue; } // 引きすぎのコマは位置だけ追う
+    if (!okZoom(A0, D)) { far++; if (window.__bnDebug) (window.__vidLog = window.__vidLog || []).push(['far', +t.toFixed(2), +hexFrac(A0, D).toFixed(4), +A0.as.toFixed(3)]); key = cur; keyD = D.slice(); if (Math.hypot(D[0], D[1]) > IMP.h * 0.18) { A0 = await relock(rebase(A0, D)); D = [0, 0]; keyD = [0, 0]; } continue; } // 引きすぎのコマは位置だけ追う
     const fr = classifyCells(cellGeom(cellsInView(A0, D)), A0, D, true);
     // それまでに読んだ結果と食い違うコマ（ズレて読んだコマ）は使わない
     let an = 0, aa = 0; for (const o of fr.out) { if (o.st === 'mixed') continue; const v = votes.get(o.c); if (!v || v[0] + v[1] < 1 || v[0] === v[1]) continue; an++; if ((v[1] > v[0]) === (o.st === 'clear')) aa++; }
     if (window.__bnDebug) (window.__vidLog = window.__vidLog || []).push([+t.toFixed(2), Math.round(D[0]), Math.round(D[1]), +(s.p).toFixed(3), an, an ? +(aa / an).toFixed(3) : null, Math.round(tr.err), +zc.toFixed(4)]);
+    if (an >= 20 && aa / an < 0.9 && retry()) continue; // それまでの結果と食い違う → まず細かく読み直す
     if (an >= 20 && aa / an < 0.9) { skipped++; skipTotal++; if (skipped >= 3) { lost = 1; tries = 0; lostN++; skipped = 0; lostAt = t; } continue; }
     skipped = 0; used++; vote(fr);
-    if (Math.hypot(D[0] - keyD[0], D[1] - keyD[1]) > IMP.h * 0.12) { A0 = await relock(rebase(A0, D)); D = [0, 0]; key = cur; keyD = [0, 0]; }
+    if (window.__bnDebug && used % 4 === 0) { const [X, Y] = imgToScr(IMP.w / 2 + D[0], IMP.h / 2 + D[1], A0); const c = map.unproject([X, Y]); (window.__geo = window.__geo || []).push([+t.toFixed(2), +c.lat.toFixed(5), +c.lng.toFixed(5), +A0.as.toFixed(3)]); }
+    key = cur; keyD = D.slice(); // 次は「直前のコマ」からのズレを測る（碁盤の目の道でも取り違えにくい）
+    if (Math.hypot(D[0], D[1]) > IMP.h * 0.18) { A0 = await relock(rebase(A0, D)); D = [0, 0]; keyD = [0, 0]; }
     if (used % 3 === 0) drawVotes(votes);
     msg(`画面録画を読み取り中… ${pct}%（${votes.size}マス${far ? `・引きすぎで読まない${far}コマ` : ''}${zooms ? `・ズーム変更${zooms}回` : ''}${reacq ? `・${reacq}回探し直した` : ''}）`);
     await new Promise(r => setTimeout(r, 0));
   }
   // 塗り済みは「霧に見えたコマがない（または5倍以上の差）」ときだけ。少しでも霧に見えたら霧扱い（塗れてないのに塗れた判定を防ぐ）
-  const P = [], F = []; for (const [c, v] of votes) { if (v[1] > 0 && (v[0] === 0 || v[1] >= 5 * v[0])) P.push(c); else if (v[0] > 0) F.push(c); }
+  const P = [], F = []; for (const [c, v] of votes) { if ((v[1] >= 2 && v[0] === 0) || (v[1] >= 6 && v[1] >= 6 * v[0])) P.push(c); else if (v[0] > 0) F.push(c); } // 塗りは2コマ以上で確認できたものだけ
   window.__vidStat = { used, reacq, lostN, lostAll, skipTotal, zooms, far, wet };
   const r = applyStatus(P, F); IMP.sumP += r.np; IMP.sumF += F.length; IMP.sumN += P.length + F.length;
   IMP.lastBatch = (IMP.lastBatch || []).concat(P.map(c => ({ c, st: 'clear' })), F.map(c => ({ c, st: 'fog' })));
