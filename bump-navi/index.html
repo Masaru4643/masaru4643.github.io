@@ -1,0 +1,401 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>Bump開拓ナビ</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="開拓ナビ">
+<meta name="theme-color" content="#111418">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="data:image/png;base64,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">
+<link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css">
+<style>
+:root{--ink:#f4f5f7;--sub:#a3acb8;--panel:#111418;--panel2:#1d2229;--line:#2c333d;--blue:#2f6bff;--paint:#ff8a1f;--red:#ff4d4f;--sat:env(safe-area-inset-top);--sab:env(safe-area-inset-bottom)}
+*{box-sizing:border-box;min-width:0;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%;overflow:hidden;background:var(--panel);color:var(--ink);font:16px/1.45 -apple-system,"Hiragino Sans","Noto Sans JP",system-ui,sans-serif;overscroll-behavior:none;-webkit-user-select:none;user-select:none}
+input,textarea{-webkit-user-select:text;user-select:text}
+button{font:inherit;color:inherit;border:0;border-radius:14px;background:var(--panel2);min-height:48px;padding:0 14px;cursor:pointer}
+button:disabled{opacity:.5}
+button:focus-visible,input:focus-visible{outline:3px solid var(--blue);outline-offset:2px}
+button.pri{background:var(--blue);color:#fff;font-weight:700}
+button.warn{background:#3a1d1f;color:#ffb4b4}
+button.sm{min-height:40px;font-size:14px}
+#map{position:fixed;inset:0;-webkit-touch-callout:none}
+.maplibregl-ctrl-attrib{font-size:10px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<div id="map" aria-label="地図"></div>
+
+<style>
+#cross{position:fixed;left:50%;top:36%;width:46px;height:46px;margin:-23px 0 0 -23px;pointer-events:none;display:none}
+#cross::before,#cross::after{content:"";position:absolute;background:var(--red);box-shadow:0 0 0 2px #fff}
+#cross::before{left:22px;top:0;width:3px;height:46px}#cross::after{top:22px;left:0;height:3px;width:46px}
+body.plan #cross{display:block}
+#est{position:fixed;left:50%;top:calc(36% + 30px);transform:translateX(-50%);background:rgba(17,20,24,.9);padding:4px 12px;border-radius:12px;font-size:13px;display:none;pointer-events:none;text-align:center;white-space:nowrap}
+body.plan #est{display:block}
+#legend{position:fixed;left:10px;top:calc(var(--sat) + 10px);background:rgba(17,20,24,.9);border-radius:14px;padding:8px 10px;font-size:12px;display:none;gap:4px;flex-direction:column}
+body.result #legend{display:flex}
+#legend span{display:flex;align-items:center;gap:6px}
+#legend i{width:14px;height:14px;border-radius:3px;display:inline-block;flex:none}
+#legend .grad{width:34px;height:6px;border-radius:3px;background:linear-gradient(90deg,#2f6bff,#14b8a6,#f59e0b,#e3261c)}
+#editBar{position:fixed;left:10px;right:74px;top:calc(var(--sat) + 10px);background:var(--paint);color:#1a1000;border-radius:14px;padding:8px 12px;font-weight:700;display:none;align-items:center;justify-content:space-between;gap:8px}
+body.edit #editBar{display:flex}
+body.edit .maplibregl-marker{pointer-events:none;opacity:.3}
+body.edit #sheet,body.edit #est,body.edit #cross,body.edit #banner{display:none!important}
+#editBar button{white-space:nowrap;flex:none}
+#editBar span{font-size:15px;line-height:1.35}
+#editBar small{display:block;font-weight:500;font-size:13px;opacity:.8}
+#editBar button{background:#1a1000;color:#fff;min-height:36px}
+</style>
+<div id="cross"></div>
+<div id="est">ここを中心に塗る</div>
+<div id="legend" aria-label="凡例">
+  <span><i style="background:#ff8a1f"></i>今回塗るマス</span>
+  <span><i style="background:#3b6fd8"></i>霧（確認済み）</span>
+  <span><i style="background:#8fb0f0"></i>霧（未確認）</span>
+  <span><i style="background:#9aa3ae"></i>道がなく塗れない</span>
+  <span><i class="grad"></i>線の色＝走る順</span>
+</div>
+<div id="editBar"><span>マスを直す：タップで 塗り⇄霧<small id="editCount"></small></span><button id="bEditEnd">完了</button></div>
+
+<style>
+#banner{position:fixed;left:8px;right:8px;top:calc(var(--sat) + 8px);background:var(--panel);border-radius:20px;padding:12px 14px 10px;display:none;grid-template-columns:76px 1fr;gap:2px 14px;align-items:center;box-shadow:0 8px 24px rgba(0,0,0,.35);overflow:hidden}
+body.nav #banner{display:grid}
+#arrow{grid-row:span 2;width:76px;height:76px}
+#mdist{font-size:42px;font-weight:800;line-height:1}
+#mtext{font-size:19px;font-weight:700}
+#mnext{grid-column:1/-1;font-size:15px;color:#ffd7ad;border-top:1px solid var(--line);padding-top:6px;margin-top:6px;display:none}
+#offr{grid-column:1/-1;background:var(--red);color:#fff;border-radius:10px;padding:4px 10px;font-weight:700;display:none;margin-top:6px}
+#pbar{position:absolute;left:0;bottom:0;height:4px;width:0;background:var(--paint)}
+#eco{position:fixed;inset:0;background:#000;color:#fff;display:none;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:calc(var(--sat) + 20px) 20px calc(var(--sab) + 20px);z-index:6;text-align:center}
+#eco.on{display:flex}
+#ecoArrow{width:min(60vw,260px);height:min(60vw,260px)}
+#ecoDist{font-size:72px;font-weight:800;line-height:1}
+#ecoText{font-size:28px;font-weight:700}
+#ecoNext{font-size:20px;color:#ffd7ad;min-height:28px}
+#ecoStat{font-size:18px;color:#9aa3ae}
+#ecoHint{font-size:14px;color:#6b7280;margin-top:16px}
+</style>
+<div id="banner" role="status" aria-live="polite">
+  <svg id="arrow" viewBox="0 0 100 100"></svg>
+  <div id="mdist">–</div>
+  <div id="mtext">ルートに乗ってください</div>
+  <div id="mnext"></div>
+  <div id="offr">ルートを外れた → 戻り道を計算中</div>
+  <i id="pbar"></i>
+</div>
+<div id="eco" role="status" aria-live="polite">
+  <svg id="ecoArrow" viewBox="0 0 100 100"></svg>
+  <div id="ecoDist">–</div><div id="ecoText"></div><div id="ecoNext"></div>
+  <div id="ecoStat"></div><div id="ecoHint">画面をタップすると地図に戻る</div>
+</div>
+
+<style>
+#fabs{position:fixed;right:10px;top:calc(var(--sat) + 10px);display:flex;flex-direction:column;gap:10px}
+body.nav #fabs{top:auto;bottom:calc(var(--sheetH, 230px) + 12px);gap:8px}
+body.nav #fabs button{width:46px;height:46px}
+body.nav #bLoc{display:none}
+#fabs button{width:52px;height:52px;padding:0;border-radius:50%;background:var(--panel);box-shadow:0 4px 14px rgba(0,0,0,.35);display:grid;place-items:center}
+#fabs svg{width:24px;height:24px;fill:none;stroke:var(--ink);stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round}
+#fabs button[aria-pressed=true]{background:var(--blue)}
+#impDone{position:fixed;left:10px;right:10px;top:calc(var(--sat) + 10px);background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:10px 14px;z-index:9;display:none;box-shadow:0 10px 30px rgba(0,0,0,.4)}
+#impDone.on{display:block}
+#impDone p{margin:2px 0 8px;font-size:15px}
+#impDone small{color:var(--sub)}
+#iosHint{background:#2a2410;color:#ffd8a8;border-radius:12px;padding:6px 8px 6px 12px;font-size:13px;margin:0 0 8px;display:none;align-items:center;gap:8px}
+#iosHint.on{display:flex}
+#iosHint button{flex:none;width:32px;height:32px;min-height:32px;padding:0;border-radius:999px;font-size:18px}
+#mSearch{z-index:10}
+#seForm input{flex:1;font:inherit;font-size:16px;background:var(--panel2);color:var(--ink);border:1px solid var(--line);border-radius:12px;padding:0 12px;min-height:46px}
+details.tips{background:var(--panel2);border-radius:12px;padding:8px 12px;margin:6px 0 10px}
+details.tips summary{font-weight:700;font-size:15px;cursor:pointer}
+details.tips ol{margin:8px 0 4px;padding-left:20px;font-size:14px}
+details.tips li{margin:4px 0}
+#seList button{display:block;width:100%;text-align:left;margin:6px 0;padding:10px 12px;background:var(--panel2);border-radius:12px;font-size:15px}
+#seList small{display:block;color:var(--sub);font-size:12px;font-weight:400;margin-top:2px}
+#impTop{display:flex;align-items:center;gap:8px}
+#impTop span{flex:1}
+#impTop button{flex:none;min-height:36px;padding:0 12px;font-size:13px}
+#bSearch{position:fixed;left:12px;top:calc(var(--sat) + 12px);z-index:3;display:none;align-items:center;gap:6px;min-height:44px;padding:0 14px 0 12px;border-radius:999px;background:var(--panel);color:var(--ink);font-size:14px;font-weight:700;box-shadow:0 4px 14px rgba(0,0,0,.3)}
+#bSearch svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2.4}
+body[data-view=vPlan]:not(.imp):not(.edit) #bSearch{display:flex}
+#toast{position:fixed;left:50%;top:calc(var(--sat) + 132px);transform:translateX(-50%);background:var(--paint);color:#1a1000;font-weight:800;padding:8px 16px;border-radius:999px;opacity:0;transition:opacity .25s;pointer-events:none;white-space:nowrap;max-width:92vw;overflow:hidden;text-overflow:ellipsis;z-index:9}
+#toast.on{opacity:1}
+#bFollow{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(var(--sab) + 200px);background:var(--blue);color:#fff;font-weight:700;border-radius:999px;box-shadow:0 4px 14px rgba(0,0,0,.35);display:none}
+body.nav.free-look #bFollow{display:block}
+.pin{width:30px;height:40px;transform:translateY(-18px);cursor:pointer}
+.poi{width:26px;height:26px;border-radius:50%;border:2px solid #fff;display:grid;place-items:center;font-size:12px;font-weight:800;color:#fff;box-shadow:0 2px 6px rgba(0,0,0,.4);cursor:pointer}
+.poi.night{width:30px;height:30px;background:#6d28d9;font-size:13px}
+.sug{min-width:34px;height:34px;border-radius:17px;background:var(--paint);color:#1a1000;border:3px solid #fff;display:grid;place-items:center;font-weight:800;padding:0 8px;box-shadow:0 3px 10px rgba(0,0,0,.4);cursor:pointer;font-size:14px;white-space:nowrap}
+</style>
+<div id="fabs">
+  <button id="bLoc" aria-label="現在地"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg></button>
+  <button id="bView" aria-label="進行方向を上にする" aria-pressed="true"><svg viewBox="0 0 24 24"><path d="M12 3l6 17-6-4-6 4z"/></svg></button>
+  <button id="bFog" aria-label="霧の表示" aria-pressed="true"><svg viewBox="0 0 24 24"><path d="M12 3l7.8 4.5v9L12 21l-7.8-4.5v-9z"/></svg></button>
+  <button id="bSpots" aria-label="スポット（夜景・ガソスタ・コンビニ）"><svg viewBox="0 0 24 24"><path d="M12 21s-7-6.2-7-11.5A7 7 0 0 1 19 9.5C19 14.8 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.5"/></svg></button>
+  <button id="bSet" aria-label="メニュー"><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
+</div>
+<button id="bSearch" aria-label="場所を検索"><svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5L21 21"/></svg><span>場所を検索</span></button>
+<div id="toast"></div>
+<div id="impDone" role="status"><p id="doneTxt"></p><div class="row"><button class="sm" id="bUndoImp">取り消す</button><button class="pri sm" id="bDoneOk">OK</button></div></div>
+<button id="bFollow">現在地に戻る</button>
+
+<style>
+#sheet{position:fixed;left:0;right:0;bottom:0;background:var(--panel);border-radius:22px 22px 0 0;padding:14px 16px calc(var(--sab) + 14px);box-shadow:0 -8px 30px rgba(0,0,0,.35);max-height:64vh;overflow:auto}
+#sheet h1{font-size:21px;line-height:1.15;margin:2px 0 4px}
+#sheet p{margin:4px 0;color:var(--sub);font-size:14px}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0}
+.row>button{flex:1 1 0}
+.seg{display:flex;background:var(--panel2);border-radius:14px;padding:4px;gap:4px}
+.seg button{flex:1;min-height:40px;background:transparent;font-size:14px;padding:0 4px;white-space:nowrap}
+.seg button:nth-child(4):last-child,.seg:has(button:nth-child(4)) button{font-size:13px}
+.seg button[aria-pressed=true]{background:var(--blue);color:#fff;font-weight:700}
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px}
+.lab{font-size:13px;color:var(--sub);margin:12px 0 4px}
+input[type=range]{width:100%;height:36px;accent-color:var(--blue)}
+.stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:6px 0 10px}
+.stats div{background:var(--panel2);border-radius:14px;padding:8px 10px}
+.stats b{display:block;font-size:clamp(18px,6vw,24px);line-height:1.1;white-space:nowrap}
+.stats span{font-size:12px;color:var(--sub)}
+#prog{height:8px;background:var(--panel2);border-radius:8px;overflow:hidden;margin:12px 0 6px}
+#prog i{display:block;height:100%;width:0;background:var(--paint);transition:width .3s}
+.view{display:none}.view.on{display:block}
+.err{background:#3a1d1f;color:#ffcaca;border-radius:12px;padding:8px 12px;font-size:14px;margin:8px 0;display:none}
+.err.on{display:block}
+#bars{display:flex;height:12px;border-radius:6px;overflow:hidden;margin:8px 0 4px;background:var(--panel2)}
+#bars i{display:block;height:100%}
+#barl{display:flex;justify-content:space-between;font-size:12px;color:var(--sub);gap:6px;flex-wrap:wrap}
+.warnbox{background:#3b2a10;color:#ffd79a;border-radius:12px;padding:8px 12px;font-size:14px;margin:8px 0;display:none}
+.warnbox.on{display:block}
+details.adv{background:var(--panel2);border-radius:14px;padding:4px 12px;margin-top:10px}
+details.adv summary{min-height:40px;display:flex;align-items:center;font-size:14px;color:var(--sub);cursor:pointer}
+details.adv .seg{background:#262c35}
+.chips{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
+.chips:empty{display:none}
+.chip{background:#2b2240;color:#e5d9ff;border-radius:999px;padding:4px 6px 4px 12px;font-size:13px;display:flex;align-items:center;gap:4px}
+.chip button{min-height:28px;width:28px;padding:0;border-radius:50%;background:#3d3159}
+#resume{background:#16263f;border-radius:14px;padding:10px 12px;margin-bottom:10px;display:none}
+#resume.on{display:block}
+#resume p{color:#cfe0ff}
+</style>
+<section id="sheet" aria-label="操作パネル">
+  <div class="view on" id="vPlan">
+    <div id="iosHint" role="note"><span>ホーム画面に追加すると、塗りデータが消えにくくなる（共有ボタン →「ホーム画面に追加」）</span><button id="bIosHint" aria-label="閉じる">×</button></div>
+    <div id="resume"><p id="resumeTxt"></p><div class="row"><button class="pri sm" id="bResume">続きから</button><button class="sm" id="bResumeDrop">破棄</button></div></div>
+    <h1>塗りたい場所に十字を合わせる</h1>
+    <div class="two">
+      <div><div class="lab">出発</div><div class="seg" id="sStart"><button data-v="gps">現在地</button><button data-v="home">家</button></div></div>
+      <div><div class="lab">ゴール</div><div class="seg" id="sGoal"><button data-v="start">出発地</button><button data-v="home">家</button><button data-v="pt" id="goalPtBtn" hidden>ピン</button></div></div>
+    </div>
+    <div class="chips" id="viaChips"></div>
+    <div class="lab">走り方</div>
+    <div class="seg" id="sStyle"><button data-v="thorough">徹底的に埋める</button><button data-v="balance">バランス</button><button data-v="relaxed">ゆったり</button></div>
+    <p id="styleNote"></p>
+    <details class="adv" id="adv"><summary>細かく設定</summary>
+      <div class="lab">埋める割合：<b id="coverV">96</b>%（下げると、遠回りが必要なマスを後回しにして効率重視）</div>
+      <input type="range" id="cover" min="60" max="100" step="5" aria-label="埋める割合">
+      <div class="lab">曲がる回数</div>
+      <div class="seg" id="sTurn"><button data-v="0">気にしない</button><button data-v="1">普通</button><button data-v="2">少なめ</button><button data-v="3">最少</button></div>
+      <div class="lab">Uターン・行き止まり</div>
+      <div class="seg" id="sU"><button data-v="ok">気にしない</button><button data-v="normal">普通</button><button data-v="avoid">少なめ</button><button data-v="never">なし</button></div>
+      <div class="lab">細い道</div>
+      <div class="seg" id="sNarrow"><button data-v="ok">通る</button><button data-v="avoid">なるべく避ける</button></div>
+      <div class="row"><button class="sm" id="bAdvReset">走り方の標準に戻す</button></div>
+    </details>
+    <div class="lab">走る距離（行き帰り込み）：<b id="budV">40</b> km　<span id="budT"></span></div>
+    <input type="range" id="budget" min="10" max="120" step="5" value="40" aria-label="走る距離">
+    <div class="err" id="err"></div>
+    <div class="row"><button class="pri" id="bPlan">ルートを作る</button></div>
+    <div class="row"><button class="sm" id="bSuggest">おすすめエリア</button><button class="sm" id="bImpPlan">Bumpから取り込む</button></div>
+    <div class="row"><button class="sm" id="bFree">ナビなしで記録だけ</button></div>
+    <p id="dataNote"></p>
+  </div>
+  <div class="view" id="vBusy">
+    <h1>ルートを計算中</h1>
+    <div id="prog"><i></i></div>
+    <p id="busyMsg">準備中</p>
+    <div class="row"><button id="bCancel">やめる</button></div>
+  </div>
+  <div class="view" id="vResult">
+    <h1 id="rTitle">ルートができた</h1>
+    <div class="stats">
+      <div><b id="rKm">–</b><span>走る距離 km</span></div>
+      <div><b id="rCells">–</b><span>塗れるマス</span></div>
+      <div><b id="rTime">–</b><span>目安時間</span></div>
+    </div>
+    <div id="bars"><i style="background:#5b6573"></i><i style="background:var(--paint)"></i><i style="background:#5b6573"></i></div>
+    <div id="barl"></div>
+    <div class="warnbox" id="rWarn"></div>
+    <p id="rNote"></p>
+    <div class="row"><button class="pri" id="bGo">ナビ開始</button></div>
+    <div class="row"><button class="sm" id="bSim">試走</button><button class="sm" id="bGpx">GPX</button><button class="sm" id="bShare">共有</button><button class="sm" id="bBack">戻る</button></div>
+  </div>
+  <div class="view" id="vNav">
+    <div class="stats">
+      <div><b id="nLeft">–</b><span id="nLeftL">残り km</span></div>
+      <div><b id="nPaint">0</b><span>今日塗った</span></div>
+      <div><b id="nTarget">–</b><span id="nTargetL">目標の残り</span></div>
+    </div>
+    <div class="row"><button class="sm" id="bEco">省電力表示</button><button class="sm" id="bRest">給油・休憩</button><button class="sm" id="bReplan">作り直す</button></div>
+    <div class="row"><button class="warn" id="bStop">終了</button></div>
+  </div>
+</section>
+
+<style>
+.modal{position:fixed;inset:0;background:rgba(0,0,0,.55);display:none;align-items:flex-end;z-index:7}
+.modal.on{display:flex}
+.mbox{background:var(--panel);width:100%;max-height:90vh;overflow:auto;border-radius:22px 22px 0 0;padding:18px 16px calc(var(--sab) + 18px)}
+.mbox h2{margin:0 0 6px;font-size:21px}
+.mbox h3{margin:18px 0 4px;font-size:15px;color:var(--sub);font-weight:600}
+.mbox p,.mbox li{font-size:14px;color:var(--sub)}
+.mbox p{margin:4px 0}
+.mbox ol{padding-left:1.3em;margin:6px 0}.mbox li{margin:8px 0}.mbox li b{color:var(--ink)}
+.tg{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:10px 0;border-bottom:1px solid var(--line)}
+.tg input{width:26px;height:26px;accent-color:var(--blue);flex:none}
+.fileIn{display:none}
+.mbox a{color:#8fb0ff}
+.list{font-size:14px;color:var(--sub)}
+.list>div{display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--line);padding:6px 0;gap:8px}
+.list>div button{min-height:36px;font-size:13px}
+#card .mbox{padding-top:14px}
+#cName{width:100%;font:inherit;font-size:19px;font-weight:700;background:var(--panel2);color:var(--ink);border:0;border-radius:10px;padding:8px 10px}
+#cSub{margin:6px 0 2px}
+</style>
+<div class="modal" id="mSet" role="dialog" aria-modal="true" aria-labelledby="mTitle">
+  <div class="mbox">
+    <h2 id="mTitle">メニュー</h2>
+    <p id="mStat"></p>
+    <h3>Bumpの状態を反映</h3>
+    <p>Bumpの地図のスクショや画面録画を選ぶと、道路の形で位置を自動で合わせて、塗り済み・霧をこのアプリに取り込む。</p>
+    <details class="tips" id="impTips"><summary>画面録画で広い範囲を一気に読むコツ</summary>
+      <ol>
+        <li>Bumpを開いて、六角形が指先くらいの大きさに見えるズームにする</li>
+        <li>コントロールセンターの「画面収録」で録画を始める</li>
+        <li>読みたい範囲を、ゆっくり（1秒に画面の半分くらいまで）なぞるようにスクロールする。芝刈りのように往復すると取りこぼしが少ない</li>
+        <li>途中でズームを変えてもOK（自動で倍率を測り直す）。ただし地図を回転させない</li>
+        <li>止めたら、ここで録画を選ぶ →「自動で合わせる」→「取り込む」</li>
+      </ol>
+      <p class="note">1分の録画で数km²ぶん読める。間違ったら、取り込み後の「取り消す」で元に戻せる。</p>
+    </details>
+    <div class="row"><button class="pri" id="bImp">スクショ・画面録画を取り込む</button></div>
+    <div class="row"><button class="sm" id="bEdit">マスを手で直す</button><button class="sm" id="bImport">霧データ(.json)</button><button class="sm" id="bExport">バックアップ</button></div>
+    <input type="file" class="fileIn" id="fileIn" accept=".json,application/json">
+    <p id="calibNote"></p>
+    <h3>ピン</h3>
+    <p>地図を長押しするとピンを刺せる。ピンは経由地・ゴール・エリアの中心にできる。</p>
+    <div class="list" id="pinList"></div>
+    <h3>家</h3>
+    <p id="homeNote">未登録</p>
+    <div class="row"><button class="sm" id="bHome">十字の位置を家にする</button><button class="sm" id="bHomeGps">今いる場所を家にする</button></div>
+    <h3>表示と案内</h3>
+    <div class="lab">地図の色</div>
+    <div class="seg" id="sDark"><button data-v="auto">自動</button><button data-v="light">明るい</button><button data-v="dark">暗い（夜用）</button></div>
+    <label class="tg"><span>音声案内</span><input type="checkbox" id="cVoice"></label>
+    <label class="tg"><span>塗ったマス数の読み上げ（25マスごと）</span><input type="checkbox" id="cVoiceProg"></label>
+    <label class="tg"><span>スクショで確認していない場所も未開拓として扱う</span><input type="checkbox" id="cUnknown"></label>
+    <div class="lab">試走の速さ</div>
+    <div class="seg" id="sSim"><button data-v="1">等速</button><button data-v="4">4倍</button><button data-v="12">12倍</button></div>
+    <h3>走行記録</h3>
+    <div class="list" id="log"></div>
+    <h3>リセット</h3>
+    <div class="row"><button class="warn sm" id="bReset">塗った記録を全部消す</button></div>
+    <p id="resetNote"></p>
+    <h3>このアプリについて</h3>
+    <p>マスはBumpと同じH3（解像度10・1辺約76m）。実測では、走った道からマスの中心まで50m以内なら98〜100%塗れていたので、その距離で計算している。自動車専用道路・私道は通らず、一方通行は守る。道路データとスポットは一度取った区画を端末に保存。地図 © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors / <a href="https://openfreemap.org">OpenFreeMap</a>。</p>
+    <div class="row"><button class="sm" id="bGuide">使い方</button><button class="sm" id="bClose">閉じる</button></div>
+  </div>
+</div>
+<div class="modal" id="mSearch" role="dialog" aria-modal="true" aria-labelledby="seTitle">
+  <div class="mbox">
+    <h2 id="seTitle">場所を検索</h2>
+    <form id="seForm" class="row"><input id="seQ" type="search" placeholder="例：川西能勢口、六甲山、なんば" enterkeyhint="search" autocomplete="off" aria-label="場所の名前"><button class="pri sm" id="seGo" type="submit">検索</button></form>
+    <div id="seList"></div>
+    <p class="note">データ：OpenStreetMap（Nominatim）</p>
+    <div class="row"><button class="sm" id="seClose" type="button">閉じる</button></div>
+  </div>
+</div>
+<div class="modal" id="mSpots" role="dialog" aria-modal="true" aria-labelledby="spTitle">
+  <div class="mbox">
+    <h2 id="spTitle">地図に出すスポット</h2>
+    <p>地図をズームしているときに、そのあたりのスポットを表示する（データはOpenStreetMap）。</p>
+    <label class="tg"><span>夜景・展望スポット</span><input type="checkbox" data-k="view"></label>
+    <label class="tg"><span>ガソリンスタンド</span><input type="checkbox" data-k="fuel"></label>
+    <label class="tg"><span>コンビニ</span><input type="checkbox" data-k="conv"></label>
+    <label class="tg"><span>バイク駐車場</span><input type="checkbox" data-k="moto"></label>
+    <label class="tg"><span>トイレ</span><input type="checkbox" data-k="toilet"></label>
+    <h3>おすすめ夜景スポット</h3>
+    <div class="list" id="nightList"></div>
+    <div class="row"><button class="sm" id="bSpotsClose">閉じる</button></div>
+  </div>
+</div>
+<div class="modal" id="card" role="dialog" aria-modal="true" aria-label="スポット">
+  <div class="mbox">
+    <input id="cName" aria-label="名前">
+    <p id="cSub"></p>
+    <div class="row"><button class="sm" id="cCenter">ここを中心に塗る</button><button class="sm" id="cVia">経由地にする</button></div>
+    <div class="row"><button class="sm" id="cGoal">ゴールにする</button><button class="sm" id="cGo">今すぐここへ寄る</button></div>
+    <div class="row"><button class="sm" id="cSave">ピンとして保存</button><button class="sm" id="cGmap">Googleマップで開く</button></div>
+    <div class="row"><button class="warn sm" id="cDel">ピンを削除</button><button class="sm" id="cClose">閉じる</button></div>
+  </div>
+</div>
+<div class="modal" id="mRest" role="dialog" aria-modal="true" aria-labelledby="rsTitle">
+  <div class="mbox">
+    <h2 id="rsTitle">近くのガソリンスタンド・コンビニ</h2>
+    <p id="rsNote">探しています…</p>
+    <div class="list" id="restList"></div>
+    <div class="row"><button class="sm" id="bRestClose">閉じる</button></div>
+  </div>
+</div>
+<div class="modal" id="mGuide" role="dialog" aria-modal="true" aria-labelledby="gTitle">
+  <div class="mbox">
+    <h2 id="gTitle">使い方</h2>
+    <ol>
+      <li><b>ホーム画面に追加</b>：Safariの共有ボタン →「ホーム画面に追加」。全画面のアプリとして開ける。</li>
+      <li><b>Bumpの状態を取り込む</b>：「Bumpから取り込む」でスクショか画面録画を選ぶ。地図をだいたい同じ場所にして「自動で合わせる」→「取り込む」。画面録画なら、Bumpの地図をなぞるようにスクロールした録画1本で広い範囲を一気に読める（途中のズーム変更もOK）。</li>
+      <li><b>十字を合わせて、走り方と距離を決める</b>：円が「だいたいこの範囲を塗る」の目安。迷ったら「おすすめエリア」。</li>
+      <li><b>ルートを作る → ナビ開始</b>：線の色は走る順（青→赤）。オレンジのマスが今回塗るところ。</li>
+      <li><b>走るときは画面をつけたまま</b>：別のアプリにすると位置の記録が止まる（Bump自体は記録してる）。電池が気になるときは「省電力表示」。消音モードだと音声が鳴らないことがあるので音量も確認。</li>
+      <li><b>ピン</b>：地図を長押し。経由地やゴールにすると、そこを通るルートになる。</li>
+    </ol>
+    <div class="row"><button class="pri" id="bGuideOk">わかった</button></div>
+  </div>
+</div>
+
+<style>
+#imp{position:fixed;inset:0;display:none;z-index:8;pointer-events:none}
+#imp.on{display:block}
+#impImg{position:absolute;left:0;top:0;transform-origin:0 0;pointer-events:none;opacity:.55;image-rendering:auto}
+#impCells{position:absolute;inset:0;pointer-events:none}
+#impBar{position:absolute;left:0;right:0;bottom:0;background:var(--panel);border-radius:22px 22px 0 0;padding:12px 16px calc(var(--sab) + 12px);pointer-events:auto;box-shadow:0 -8px 30px rgba(0,0,0,.35)}
+#impBar h2{font-size:18px;margin:0 0 4px}
+#impBar p{margin:4px 0;font-size:14px;color:var(--sub)}
+body.imp #sheet,body.imp #fabs,body.imp #est,body.imp #cross,body.imp #legend,body.imp #banner{display:none!important}
+#impTop{position:absolute;left:10px;right:10px;top:calc(var(--sat) + 10px);background:rgba(17,20,24,.9);border-radius:14px;padding:8px 12px;font-size:14px;pointer-events:auto}
+</style>
+<div id="imp" aria-label="Bumpの画面を取り込む">
+  <img id="impImg" alt="取り込むBumpの画面">
+  <canvas id="impCells"></canvas>
+  <div id="impTop"><span>地図を指で動かして、だいたい同じ場所にする（ピンチで拡大縮小）</span><button id="impFind" class="sm">場所を検索</button></div>
+  <div id="impBar">
+    <h2 id="impTitle">位置を合わせる</h2>
+    <p id="impMsg"></p>
+    <div class="lab">スクショの濃さ</div>
+    <input type="range" id="impOp" min="10" max="90" value="55" aria-label="スクショの濃さ">
+    <div class="row"><button class="sm" id="impSnap">自動で合わせる</button><button class="pri sm" id="impOk">取り込む</button></div>
+    <div class="row"><button class="sm" id="impSkip">この画像を飛ばす</button><button class="warn sm" id="impQuit">やめる</button></div>
+  </div>
+</div>
+<input type="file" class="fileIn" id="impIn" accept="image/*,video/*" multiple>
+<video id="impVid" muted playsinline preload="auto" style="display:none"></video>
+
+<script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+<script src="https://unpkg.com/h3-js@4.1.0/dist/h3-js.umd.js"></script>
+<script src="app.js?v=3.1.0"></script>
+</body>
+</html>
