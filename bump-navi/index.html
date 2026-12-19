@@ -62,7 +62,7 @@ body.edit #sheet,body.edit #est,body.edit #cross,body.edit #banner{display:none!
   <span><i style="background:#9aa3ae"></i>道がなく塗れない</span>
   <span><i class="grad"></i>線の色＝走る順</span>
 </div>
-<div id="editBar"><span>マスを直す：タップで 塗り⇄霧<small id="editCount"></small></span><button id="bEditEnd">完了</button></div>
+<div id="editBar"><span>マスを直す：タップで 塗り⇄霧<small id="editCount"></small></span><button id="bEditUndo" disabled>1つ戻す</button><button id="bEditEnd">完了</button></div>
 
 <style>
 #banner{position:fixed;left:8px;right:8px;top:calc(var(--sat) + 8px);background:var(--panel);border-radius:20px;padding:12px 14px 10px;display:none;grid-template-columns:76px 1fr;gap:2px 14px;align-items:center;box-shadow:0 8px 24px rgba(0,0,0,.35);overflow:hidden}
@@ -133,6 +133,22 @@ body.nav.free-look #bFollow{display:block}
 .poi{width:26px;height:26px;border-radius:50%;border:2px solid #fff;display:grid;place-items:center;font-size:12px;font-weight:800;color:#fff;box-shadow:0 2px 6px rgba(0,0,0,.4);cursor:pointer}
 .poi.night{width:30px;height:30px;background:#6d28d9;font-size:13px}
 .sug{min-width:34px;height:34px;border-radius:17px;background:var(--paint);color:#1a1000;border:3px solid #fff;display:grid;place-items:center;font-weight:800;padding:0 8px;box-shadow:0 3px 10px rgba(0,0,0,.4);cursor:pointer;font-size:14px;white-space:nowrap}
+
+/* v3.4 戻るボタン・押し間違い防止 */
+#bTopBack{position:fixed;left:12px;top:calc(var(--sat) + 12px);width:44px;height:44px;border-radius:50%;background:var(--panel);color:var(--ink);display:none;place-items:center;z-index:10;box-shadow:0 4px 14px rgba(0,0,0,.35);padding:0;border:1px solid var(--line)}
+#bTopBack.on{display:grid}
+#bTopBack svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:2.6;stroke-linecap:round;stroke-linejoin:round}
+body.hasback #legend{top:calc(var(--sat) + 64px)}
+body.hasback #editBar{left:64px}
+body.hasback #impTop{left:64px}
+body.hasback #bSearch{display:none!important}
+#bClose,#seClose,#bSpotsClose,#cClose,#bRestClose{display:none}
+button.hold{position:relative;overflow:hidden;touch-action:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+button.hold::after{content:"";position:absolute;left:0;top:0;bottom:0;width:var(--hp,0%);background:rgba(255,255,255,.28);pointer-events:none}
+button.armed{background:var(--red)!important;color:#fff!important}
+details.danger summary{color:var(--red)}
+#editBar button{margin-left:6px}
+#editBar button:disabled{opacity:.4}
 </style>
 <div id="fabs">
   <button id="bLoc" aria-label="現在地"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg></button>
@@ -145,6 +161,7 @@ body.nav.free-look #bFollow{display:block}
 <div id="toast"></div>
 <div id="impDone" role="status"><p id="doneTxt"></p><div class="row"><button class="sm" id="bUndoImp">取り消す</button><button class="pri sm" id="bDoneOk">OK</button></div></div>
 <button id="bFollow">現在地に戻る</button>
+<button id="bTopBack" aria-label="戻る"><svg viewBox="0 0 24 24"><path d="M15 4l-8 8 8 8"/></svg></button>
 
 <style>
 #sheet{position:fixed;left:0;right:0;bottom:0;background:var(--panel);border-radius:22px 22px 0 0;padding:14px 16px calc(var(--sab) + 14px);box-shadow:0 -8px 30px rgba(0,0,0,.35);max-height:64vh;overflow:auto}
@@ -243,7 +260,7 @@ details.adv .seg{background:#262c35}
       <div><b id="nTarget">–</b><span id="nTargetL">目標の残り</span></div>
     </div>
     <div class="row"><button class="sm" id="bEco">省電力表示</button><button class="sm" id="bRest">給油・休憩</button><button class="sm" id="bReplan">作り直す</button></div>
-    <div class="row"><button class="warn" id="bStop">終了</button></div>
+    <div class="row"><button class="warn" id="bStop">長押しで終了</button></div>
   </div>
 </section>
 
@@ -303,8 +320,13 @@ details.adv .seg{background:#262c35}
     <div class="seg" id="sSim"><button data-v="1">等速</button><button data-v="4">4倍</button><button data-v="12">12倍</button></div>
     <h3>走行記録</h3>
     <div class="list" id="log"></div>
-    <h3>リセット</h3>
-    <div class="row"><button class="warn sm" id="bReset">塗った記録を全部消す</button></div>
+    <h3>データの保護</h3>
+    <p>塗った記録は端末の2か所に保存していて、取り込み・手で直す・全部消すの前と毎日1回、自動でバックアップを取っている。間違えたらここから戻せる。</p>
+    <div class="list" id="snapList"></div>
+    <details class="tips danger"><summary>危険な操作</summary>
+      <div class="row"><button class="warn sm" id="bReset">長押しで全部消す</button></div>
+      <p class="note">3秒長押しで消える（消す前の状態は自動で上に保存される）</p>
+    </details>
     <p id="resetNote"></p>
     <h3>このアプリについて</h3>
     <p>マスはBumpと同じH3（解像度10・1辺約76m）。実測では、走った道からマスの中心まで50m以内なら98〜100%塗れていたので、その距離で計算している。自動車専用道路・私道は通らず、一方通行は守る。道路データとスポットは一度取った区画を端末に保存。地図 © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors / <a href="https://openfreemap.org">OpenFreeMap</a>。</p>
@@ -396,6 +418,6 @@ body.imp #sheet,body.imp #fabs,body.imp #est,body.imp #cross,body.imp #legend,bo
 
 <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
 <script src="https://unpkg.com/h3-js@4.1.0/dist/h3-js.umd.js"></script>
-<script src="app.js?v=3.3.0"></script>
+<script src="app.js?v=3.4.0"></script>
 </body>
 </html>

@@ -12,8 +12,9 @@ let painted = new Set(store.get('painted', [])), fogKnown = new Set(store.get('f
 const S = Object.assign({ budget: 40, start: 'gps', goal: 'start', voice: true, voiceProg: true, unknownIsFog: true, sim: 4, home: null, center: [135.5, 34.67], zoom: 13,
   dark: 'auto', lastPos: null, style: 'balance', cover: null, turnLevel: null, uturn: null, narrow: null, via: [], goalPt: null, spots: [], rPaint: 52, calib: null }, store.get('settings', {}));
 const saveS = () => store.set('settings', S);
-let savePaintedT = 0; const savePainted = () => { clearTimeout(savePaintedT); savePaintedT = setTimeout(() => store.set('painted', [...painted]), 800); };
-const saveFog = () => store.set('fog', [...fogKnown]);
+let savePaintedT = 0; const savePainted = () => { unionDirty = true; clearTimeout(savePaintedT); savePaintedT = setTimeout(() => { store.set('painted', [...painted]); unionDirty = true; mirrorSave(); mirrorSave(); }, 800); };
+const saveFog = () => { unionDirty = true; store.set('fog', [...fogKnown]); mirrorSave(); };
+let unionDirty = true;
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fmtKm = m => m >= 1000 ? (m / 1000).toFixed(1) + 'km' : Math.round(m / 10) * 10 + 'm';
 
@@ -54,8 +55,10 @@ function addLayers() {
   const firstSym = (map.getStyle().layers.find(l => l.type === 'symbol') || {}).id;
   if (!map.hasImage('chev')) map.addImage('chev', chevron(), { pixelRatio: 2 });
   const dk = isDark();
+  map.addSource('fogU', { type: 'geojson', data: empty() });
+  map.addLayer({ id: 'fogU', type: 'fill', source: 'fogU', paint: { 'fill-color': '#6f95e8', 'fill-opacity': dk ? 0.5 : 0.42, 'fill-antialias': false } }, firstSym);
   map.addSource('fog', { type: 'geojson', data: empty() });
-  map.addLayer({ id: 'fog', type: 'fill', source: 'fog', paint: { 'fill-color': ['match', ['get', 'k'], 2, '#ff8a1f', 3, '#9aa3ae', 0, '#3b6fd8', '#6f95e8'], 'fill-opacity': ['match', ['get', 'k'], 2, dk ? 0.5 : 0.45, 3, dk ? 0.3 : 0.4, 0, dk ? 0.42 : 0.34, dk ? 0.24 : 0.2] } }, firstSym);
+  map.addLayer({ id: 'fog', type: 'fill', source: 'fog', paint: { 'fill-color': ['match', ['get', 'k'], 2, '#ff8a1f', 3, '#9aa3ae', 0, '#3b6fd8', '#6f95e8'], 'fill-opacity': ['match', ['get', 'k'], 2, dk ? 0.55 : 0.5, 3, dk ? 0.35 : 0.42, 0, dk ? 0.5 : 0.45, dk ? 0.5 : 0.42] } }, firstSym);
   map.addLayer({ id: 'fog-line', type: 'line', source: 'fog', paint: { 'line-color': dk ? '#0e1013' : '#ffffff', 'line-width': 0.6, 'line-opacity': 0.6 } }, firstSym);
   map.addSource('est', { type: 'geojson', data: empty() });
   map.addLayer({ id: 'est', type: 'line', source: 'est', paint: { 'line-color': '#ff4d4f', 'line-width': 2, 'line-dasharray': [2, 2] } });
@@ -72,7 +75,8 @@ function addLayers() {
   map.addLayer({ id: 'ahead-arrows', type: 'symbol', source: 'ahead', minzoom: 13, layout: { 'symbol-placement': 'line', 'symbol-spacing': 60, 'icon-image': 'chev', 'icon-size': ['interpolate', ['linear'], ['zoom'], 13, 0.55, 17, 1.1], 'icon-allow-overlap': true, 'icon-ignore-placement': true, 'icon-rotation-alignment': 'map' } });
 }
 function navLook() { if (!ready || !map.getLayer('fog')) return; const dk = isDark(), on = nav && !free;
-  map.setPaintProperty('fog', 'fill-opacity', ['match', ['get', 'k'], 2, on ? (dk ? 0.3 : 0.24) : (dk ? 0.5 : 0.45), 3, on ? 0.18 : (dk ? 0.3 : 0.4), 0, on ? (dk ? 0.28 : 0.2) : (dk ? 0.42 : 0.34), on ? 0.12 : (dk ? 0.24 : 0.2)]);
+  map.setPaintProperty('fog', 'fill-opacity', ['match', ['get', 'k'], 2, on ? (dk ? 0.3 : 0.24) : (dk ? 0.5 : 0.45), 3, on ? 0.18 : (dk ? 0.3 : 0.4), 0, on ? (dk ? 0.3 : 0.24) : (dk ? 0.5 : 0.45), on ? (dk ? 0.3 : 0.24) : (dk ? 0.5 : 0.42)]);
+  map.setPaintProperty('fogU', 'fill-opacity', on ? (dk ? 0.3 : 0.24) : (dk ? 0.5 : 0.42));
   map.setPaintProperty('route', 'line-gradient', on ? ['interpolate', ['linear'], ['line-progress'], 0, '#5b8cff', 1, '#5b8cff'] : ['interpolate', ['linear'], ['line-progress'], 0, '#2f6bff', 0.33, '#14b8a6', 0.66, '#f59e0b', 1, '#e3261c']);
   map.setPaintProperty('route', 'line-opacity', on ? 0.55 : 1); map.setPaintProperty('route-case', 'line-opacity', on ? 0.5 : 1);
   map.setLayoutProperty('route-arrows', 'visibility', on ? 'none' : 'visible');
@@ -91,11 +95,14 @@ const hexF = (c, k) => ({ type: 'Feature', properties: { k }, geometry: { type: 
 function refreshFog() {
   clearTimeout(fogT); fogT = setTimeout(() => {
     if (!ready) return; const src = map.getSource('fog'); if (!src) return;
-    if (!fogOn) { src.setData(empty()); return; }
-    if (map.getZoom() < 12.3) { const feats = []; for (const c of targets) if (!painted.has(c)) feats.push(hexF(c, 2)); src.setData({ type: 'FeatureCollection', features: feats }); return; }
+    const srcU = map.getSource('fogU');
+    if (!fogOn) { src.setData(empty()); if (srcU) srcU.setData(empty()); return; }
+    const lowFeats = () => { const feats = []; for (const c of targets) if (!painted.has(c)) feats.push(hexF(c, 2)); return feats; };
+    if (map.getZoom() < 12.3) { showUnion(true); src.setData({ type: 'FeatureCollection', features: lowFeats() }); return; }
     const b = map.getBounds(), w = b.getWest(), e = b.getEast(), s = b.getSouth(), n = b.getNorth();
     let cells; try { cells = h3.polygonToCells([[s, w], [s, e], [n, e], [n, w], [s, w]], 10); } catch (er) { return; }
-    if (cells.length > 9000) { src.setData(empty()); return; }
+    if (cells.length > 9000) { showUnion(true); src.setData({ type: 'FeatureCollection', features: lowFeats() }); return; }
+    showUnion(false);
     const feats = [];
     for (const c of cells) { if (painted.has(c)) continue;
       const k = targets.has(c) ? 2 : unreach.has(c) ? 3 : fogKnown.has(c) ? 0 : (S.unknownIsFog ? 1 : -1);
@@ -315,17 +322,17 @@ function stopNav(msg, arrived) {
     if (!wasSim && track.length > 10) { const tr = store.get('tracks', []); tr.unshift({ t: Date.now(), p: track.slice(0, 6000) }); while (!store.set('tracks', tr.slice(0, 8)) && tr.length > 1) tr.pop(); } }
   nav = false; eco = false; $('#eco').classList.remove('on'); setFollow(true); if (watchId != null) navigator.geolocation.clearWatch(watchId); watchId = null; clearInterval(simT); simT = null;
   try { wake && wake.release(); } catch (e) {} wake = null;
-  store.set('painted', [...painted]); saveFog();
+  store.set('painted', [...painted]); unionDirty = true; mirrorSave(); saveFog();
   if (arrived) store.set('active', null); else saveActive();
   map.easeTo({ pitch: 0, bearing: 0 }); view(R && !free ? 'vResult' : 'vPlan'); navLook(); dataNote();
   if (msg) toast(msg, 4000);
 }
-document.addEventListener('visibilitychange', async () => { if (document.visibilityState === 'hidden') { if (nav) saveActive(); store.set('painted', [...painted]); }
+document.addEventListener('visibilitychange', async () => { if (document.visibilityState === 'hidden') { if (nav) saveActive(); store.set('painted', [...painted]); unionDirty = true; mirrorSave(); }
   if (nav && document.visibilityState === 'visible' && navigator.wakeLock) { try { wake = await navigator.wakeLock.request('screen'); } catch (e) {} } });
 $('#bGo').addEventListener('click', () => startNav('gps'));
 $('#bSim').addEventListener('click', () => startNav('sim'));
 $('#bFree').addEventListener('click', () => startNav('free'));
-$('#bStop').addEventListener('click', () => stopNav(`今日は${todayPaint}マス塗った`));
+holdBtn($('#bStop'), 900, () => stopNav(`今日は${todayPaint}マス塗った`));
 map.on('dragstart', () => { if (nav) setFollow(false); });
 function startSim() {
   const v = 8.3;
@@ -445,7 +452,7 @@ $('#bResume').addEventListener('click', () => { const a = store.get('active', nu
   targets = new Set(a.targets); unreach = new Set(a.unreach || []); planArgs = a.args; lastResult = a.result ? Object.assign({ targets: a.targets }, a.result) : null;
   drawRoute(); refreshFog(); if (lastResult) showResult(lastResult); view('vResult');
   const p = pointAt(R.prog); map.easeTo({ center: [p[1], p[0]], zoom: 15 }); toast('前回の続きを読み込んだ'); });
-$('#bResumeDrop').addEventListener('click', () => { store.set('active', null); showResume(); });
+armBtn($('#bResumeDrop'), 'もう一回押すと破棄', () => { store.set('active', null); showResume(); });
 
 /* ---------- 給油・休憩：近くのスポットに寄ってからルートに戻る ---------- */
 $('#bRest').addEventListener('click', async () => {
@@ -499,7 +506,7 @@ $('#cGoal').addEventListener('click', () => { const it = cardItem; S.goalPt = { 
 $('#cGo').addEventListener('click', () => { const it = cardItem; closeCard(); detourTo(it.lat, it.lon, $('#cName').value || it.name || 'スポット'); });
 $('#cSave').addEventListener('click', () => { const it = cardItem; addPinAt(it.lat, it.lon, it.name || (KIND[it.kind] || {}).label); closeCard(); toast('ピンにした'); });
 $('#cGmap').addEventListener('click', () => { const it = cardItem; const a = document.createElement('a'); a.href = `https://www.google.com/maps/dir/?api=1&destination=${it.lat},${it.lon}&travelmode=driving`; a.target = '_blank'; a.rel = 'noopener'; document.body.appendChild(a); a.click(); a.remove(); });
-$('#cDel').addEventListener('click', () => { const it = cardItem; pins = pins.filter(p => p.id !== it.id); S.via = S.via.filter(v => v.id !== it.id); if (S.goalPt && S.goalPt.id === it.id) { S.goalPt = null; if (S.goal === 'pt') S.goal = 'start'; setGoal(S.goal); } saveS(); cardKind = null; $('#card').classList.remove('on'); savePins(); });
+armBtn($('#cDel'), 'もう一回押すと削除', () => { const it = cardItem; pins = pins.filter(p => p.id !== it.id); S.via = S.via.filter(v => v.id !== it.id); if (S.goalPt && S.goalPt.id === it.id) { S.goalPt = null; if (S.goal === 'pt') S.goal = 'start'; setGoal(S.goal); } saveS(); cardKind = null; $('#card').classList.remove('on'); savePins(); });
 function renderVia() { const box = $('#viaChips'); box.innerHTML = '';
   for (const v of S.via) { const c = document.createElement('span'); c.className = 'chip'; const t = document.createElement('span'); t.textContent = '経由：' + v.name; const x = document.createElement('button'); x.textContent = '×'; x.setAttribute('aria-label', v.name + 'を外す');
     x.addEventListener('click', () => { S.via = S.via.filter(z => z !== v); saveS(); drawPins(); }); c.append(t, x); box.appendChild(c); }
@@ -582,9 +589,11 @@ $('#bSuggest').addEventListener('click', () => {
 /* ---------- マスを手で直す ---------- */
 let editing = false;
 let editN = 0;
-$('#bEdit').addEventListener('click', () => { $('#mSet').classList.remove('on'); editing = true; editN = 0; $('#editCount').textContent = ''; document.body.classList.add('edit'); if (map.getZoom() < 14.5) map.easeTo({ zoom: 15 }); });
-$('#bEditEnd').addEventListener('click', () => { editing = false; document.body.classList.remove('edit'); store.set('painted', [...painted]); saveFog(); dataNote(); });
+const editUndo = [];
+$('#bEdit').addEventListener('click', () => { $('#mSet').classList.remove('on'); snapSave('手で直す前'); editUndo.length = 0; editing = true; editN = 0; $('#editCount').textContent = ''; document.body.classList.add('edit'); if (map.getZoom() < 14.5) map.easeTo({ zoom: 15 }); });
+$('#bEditEnd').addEventListener('click', () => { editing = false; document.body.classList.remove('edit'); store.set('painted', [...painted]); unionDirty = true; mirrorSave(); saveFog(); dataNote(); });
 map.on('click', e => { if (!editing) return; const c = h3.latLngToCell(e.lngLat.lat, e.lngLat.lng, 10);
+  editUndo.push([c, painted.has(c), fogKnown.has(c)]); $('#bEditUndo').disabled = false;
   if (painted.has(c)) { painted.delete(c); fogKnown.add(c); toast('霧に戻した'); } else { painted.add(c); fogKnown.delete(c); toast('塗り済みにした'); }
   editN++; $('#editCount').textContent = `（${editN}マス直した）`; savePainted(); saveFog(); refreshFog(); });
 
@@ -601,7 +610,7 @@ function openSet() {
   if (log.length) { const sum = document.createElement('div'); const a = document.createElement('b'), b = document.createElement('b'); a.textContent = '合計（試走を除く）'; b.textContent = `${tot[0].toFixed(1)}km・${tot[1]}マス`; sum.append(a, b); L.appendChild(sum); }
   for (const r of log.slice(0, 12)) { const row = document.createElement('div'); const a = document.createElement('span'), b = document.createElement('span');
     a.textContent = r.d + (r.sim ? '（試走）' : ''); b.textContent = `${r.km}km・${r.cells}マス・${r.min}分`; row.append(a, b); L.appendChild(row); }
-  renderPinList(); mSet.classList.add('on');
+  renderPinList(); renderSnaps(); mSet.classList.add('on');
 }
 const closeSet = () => { mSet.classList.remove('on'); dataNote(); updEst(); };
 $('#bSet').addEventListener('click', openSet);
@@ -624,15 +633,13 @@ $('#fileIn').addEventListener('change', async e => {
   } catch (er) { toast('読み込めなかった：' + er.message, 4500); }
   e.target.value = '';
 });
-function applyStatus(P, F) { const Pset = new Set(P); let np = 0, nf = 0;
+function applyStatus(P, F) { snapSave('取り込み前'); const Pset = new Set(P); let np = 0, nf = 0;
   for (const c of P) { if (!painted.has(c)) { painted.add(c); np++; } fogKnown.delete(c); }
   for (const c of F) { if (Pset.has(c)) continue; if (painted.has(c)) painted.delete(c); if (!fogKnown.has(c)) { fogKnown.add(c); nf++; } }
-  store.set('painted', [...painted]); saveFog(); refreshFog(); dataNote(); return { np, nf }; }
+  store.set('painted', [...painted]); unionDirty = true; mirrorSave(); saveFog(); refreshFog(); dataNote(); return { np, nf }; }
 $('#bExport').addEventListener('click', () => download(new Blob([JSON.stringify({ app: 'bump-kaitaku-nav', version: 3, saved: new Date().toString(), painted: [...painted], fog: [...fogKnown], pins })], { type: 'application/json' }), `bump-kaitaku-backup-${today()}.json`));
-let resetArm = 0;
-$('#bReset').addEventListener('click', () => {
-  if (Date.now() - resetArm > 4000) { resetArm = Date.now(); $('#resetNote').textContent = '本当に消すなら、4秒以内にもう一回押して（先にバックアップを保存しておくと安心）'; return; }
-  painted = new Set(); fogKnown = new Set(); store.set('painted', []); store.set('fog', []); refreshFog(); openSet(); $('#resetNote').textContent = '消した';
+holdBtn($('#bReset'), 3000, async () => {
+  await snapSave('全部消す前'); painted = new Set(); fogKnown = new Set(); store.set('painted', []); store.set('fog', []); unionDirty = true; mirrorSave(); refreshFog(); openSet(); $('#resetNote').textContent = '消した（下の「復元できる記録」から元に戻せる）';
 });
 document.addEventListener('keydown', e => { if (e.key === 'Escape') $$('.modal').forEach(m => m.classList.remove('on')); });
 
@@ -876,7 +883,7 @@ function impDone() { // 取り込み結果のまとめ（取り消しもここ�
   if (!IMP.sumN) { if (IMP.note) toast(IMP.note, 3500); return; }
   $('#doneTxt').innerHTML = `<b>${IMP.sumN.toLocaleString()}マス</b>を読み取った（約${(IMP.sumN * 0.0151).toFixed(1)}km²）<br>新しく塗り済み <b>+${IMP.sumP}</b>・霧 <b>${IMP.sumF}</b>${IMP.note ? '<br><small>' + IMP.note + '</small>' : ''}`;
   toastEl.classList.remove('on'); $('#impDone').classList.add('on'); clearTimeout(IMP.doneT); IMP.doneT = setTimeout(() => $('#impDone').classList.remove('on'), 12000); }
-function undoImport() { const u = IMP.undo; if (!u) return; painted = new Set(u.painted); fogKnown = new Set(u.fog); store.set('painted', [...painted]); saveFog(); refreshFog(); dataNote();
+function undoImport() { const u = IMP.undo; if (!u) return; painted = new Set(u.painted); fogKnown = new Set(u.fog); store.set('painted', [...painted]); unionDirty = true; mirrorSave(); saveFog(); refreshFog(); dataNote();
   IMP.undo = null; $('#impDone').classList.remove('on'); toast('取り込みを取り消した', 2000); }
 $('#bUndoImp').addEventListener('click', undoImport); $('#bDoneOk').addEventListener('click', () => $('#impDone').classList.remove('on'));
 // 画面録画：最初の1コマを合わせたら、あとはコマごとのズレを追いかけて取り込む
@@ -1050,5 +1057,104 @@ try { navigator.storage && navigator.storage.persist && navigator.storage.persis
 view('vPlan'); dataNote(); drawPins(); renderVia(); setGoal(S.goal === 'pt' && !S.goalPt ? 'start' : S.goal);
 if (store.get('guided', 0) < 3) mGuide.classList.add('on');
 loadSpots();
+/* ---------- 縮小しても霧が見える（塗った所だけ穴を開けた1枚の霧） ---------- */
+let unionData = null, unionBusy = false, unionShown = false, unionAt = 0, unionTO = 0;
+function buildUnion() {
+  if (unionBusy) return; unionBusy = true;
+  setTimeout(() => {
+    try {
+      const WORLD = [[-180, -85], [180, -85], [180, 85], [-180, 85], [-180, -85]];
+      let feats = [];
+      if (S.unknownIsFog) {
+        const mp = painted.size ? h3.cellsToMultiPolygon([...painted], true) : [];
+        const holes = [], islands = [];
+        for (const poly of mp) { holes.push(poly[0]); for (let k = 1; k < poly.length; k++) islands.push([poly[k]]); }
+        feats.push({ type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: [WORLD, ...holes] } });
+        for (const r of islands) feats.push({ type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: r } });
+      } else if (fogKnown.size) {
+        feats.push({ type: 'Feature', properties: {}, geometry: { type: 'MultiPolygon', coordinates: h3.cellsToMultiPolygon([...fogKnown], true) } });
+      }
+      unionData = { type: 'FeatureCollection', features: feats }; unionDirty = false; unionAt = Date.now();
+    } catch (e) { console.warn(e); }
+    unionBusy = false; if (unionShown) { const u = map.getSource('fogU'); if (u) u.setData(unionData || empty()); }
+  }, 30);
+}
+function showUnion(on) {
+  unionShown = on; const u = map.getSource('fogU'); if (!u) return;
+  if (!on) { u.setData(empty()); return; }
+  if (!unionData) buildUnion();
+  else if (unionDirty) { const wait = 8000 - (Date.now() - unionAt); if (wait <= 0) buildUnion(); else if (!unionTO) unionTO = setTimeout(() => { unionTO = 0; if (unionShown && unionDirty) buildUnion(); }, wait); }
+  if (unionData) u.setData(unionData);
+}
+
+/* ---------- データ保護：端末内の別の場所にも保存＋自動バックアップ ---------- */
+const IDB = { db: null };
+function idb() { if (IDB.db) return Promise.resolve(IDB.db);
+  return new Promise((res, rej) => { const r = indexedDB.open('bumpnav', 1);
+    r.onupgradeneeded = () => { r.result.createObjectStore('kv'); };
+    r.onsuccess = () => { IDB.db = r.result; res(IDB.db); }; r.onerror = () => rej(r.error); }); }
+async function idbGet(k) { const db = await idb(); return new Promise(res => { const q = db.transaction('kv').objectStore('kv').get(k); q.onsuccess = () => res(q.result); q.onerror = () => res(undefined); }); }
+async function idbSet(k, v) { const db = await idb(); return new Promise(res => { const t = db.transaction('kv', 'readwrite'); t.objectStore('kv').put(v, k); t.oncomplete = () => res(true); t.onerror = () => res(false); }); }
+let mirrorT = 0;
+function mirrorSave() { clearTimeout(mirrorT); mirrorT = setTimeout(() => { idbSet('cur', { t: Date.now(), painted: [...painted], fog: [...fogKnown], pins }).catch(() => {}); }, 1200); }
+async function snapSave(reason) {
+  try { if (!painted.size && !fogKnown.size) return; const list = (await idbGet('snaps')) || [];
+    const last = list[0]; if (last && last.np === painted.size && last.nf === fogKnown.size && Date.now() - last.t < 60000) return;
+    list.unshift({ t: Date.now(), reason, np: painted.size, nf: fogKnown.size, painted: [...painted], fog: [...fogKnown] });
+    await idbSet('snaps', list.slice(0, 8)); } catch (e) { console.warn(e); }
+}
+async function renderSnaps() { const L = $('#snapList'); if (!L) return; L.innerHTML = '';
+  let list = []; try { list = (await idbGet('snaps')) || []; } catch (e) {}
+  if (!list.length) { L.textContent = 'まだない（取り込み・手で直す・全部消すの前に自動で保存される）'; return; }
+  list.forEach((sn, i) => { const row = document.createElement('div'); const a = document.createElement('span'); const d = new Date(sn.t);
+    a.textContent = `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')} ${sn.reason}・塗り${sn.np.toLocaleString()}`;
+    const b = document.createElement('button'); b.className = 'sm'; b.textContent = 'この時に戻す';
+    armBtn(b, 'もう一回押すと戻す', async () => { await snapSave('復元する前'); painted = new Set(sn.painted); fogKnown = new Set(sn.fog); store.set('painted', [...painted]); unionDirty = true; mirrorSave(); saveFog(); refreshFog(); dataNote(); openSet(); toast('元に戻した', 2500); });
+    row.append(a, b); L.appendChild(row); }); }
+(async () => {
+  try { if (navigator.storage && navigator.storage.persist) await navigator.storage.persist(); } catch (e) {}
+  try { const cur = await idbGet('cur');
+    if (cur && cur.painted && cur.painted.length > painted.size + 20 && !store.get('painted', []).length) {
+      painted = new Set(cur.painted); fogKnown = new Set(cur.fog || []); store.set('painted', [...painted]); saveFog(); refreshFog(); dataNote();
+      toast(`消えていた塗り記録 ${painted.size.toLocaleString()}マスを復旧した`, 4000); }
+    else mirrorSave();
+    const day = today(); if (store.get('snapDay', '') !== day) { await snapSave('毎日の自動保存'); store.set('snapDay', day); }
+  } catch (e) { console.warn(e); }
+})();
+
+/* ---------- 押し間違い防止のボタン ---------- */
+function holdBtn(btn, ms, fn) { if (!btn) return; const lab = btn.textContent; let t = 0, st = 0, raf = 0;
+  btn.classList.add('hold'); btn.dataset.hold = '長押し';
+  const prog = () => { const p = Math.min(1, (Date.now() - st) / ms); btn.style.setProperty('--hp', (p * 100).toFixed(1) + '%'); if (p < 1) raf = requestAnimationFrame(prog); };
+  const down = e => { e.preventDefault(); st = Date.now(); btn.classList.add('holding'); prog(); t = setTimeout(() => { up(); if (navigator.vibrate) navigator.vibrate(30); fn(); }, ms); };
+  const up = () => { clearTimeout(t); cancelAnimationFrame(raf); btn.classList.remove('holding'); btn.style.setProperty('--hp', '0%'); };
+  btn.addEventListener('pointerdown', down); ['pointerup', 'pointerleave', 'pointercancel'].forEach(ev => btn.addEventListener(ev, up));
+  btn.addEventListener('click', e => { e.preventDefault(); if (Date.now() - st > ms) return; toast('長押しで' + lab.replace(/^.*?(終了|消す)$/, '$1'), 1400); });
+  btn.addEventListener('contextmenu', e => e.preventDefault()); }
+function armBtn(btn, msg, fn) { if (!btn) return; let armed = 0, lab = '';
+  btn.addEventListener('click', e => { e.stopPropagation();
+    if (Date.now() - armed > 3000) { armed = Date.now(); lab = btn.textContent; btn.textContent = msg; btn.classList.add('armed');
+      setTimeout(() => { if (btn.classList.contains('armed')) { btn.textContent = lab; btn.classList.remove('armed'); } }, 3000); return; }
+    armed = 0; btn.textContent = lab; btn.classList.remove('armed'); fn(); }); }
+
+/* ---------- 手で直す：1つ戻す ---------- */
+$('#bEditUndo').addEventListener('click', () => { const u = editUndo.pop(); if (!u) return; const [c, wasP, wasF] = u;
+  if (wasP) painted.add(c); else painted.delete(c); if (wasF) fogKnown.add(c); else fogKnown.delete(c);
+  editN = Math.max(0, editN - 1); $('#editCount').textContent = editN ? `（${editN}マス直した）` : ''; $('#bEditUndo').disabled = !editUndo.length;
+  savePainted(); saveFog(); refreshFog(); toast('1つ戻した'); });
+
+/* ---------- 左上の戻るボタン（Bumpと同じ位置） ---------- */
+const backBtn = $('#bTopBack');
+const MODALS = [['mGuide', () => $('#bGuideOk').click()], ['card', () => closeCard()], ['mRest', () => $('#mRest').classList.remove('on')], ['mSpots', () => $('#mSpots').classList.remove('on')], ['mSearch', () => mSearch.classList.remove('on')], ['mSet', () => closeSet()]];
+let impBackArm = 0;
+function backTarget() {
+  for (const [id, fn] of MODALS) if ($('#' + id).classList.contains('on')) return fn;
+  if (editing) return () => $('#bEditEnd').click();
+  if (document.body.classList.contains('imp')) return () => { if (Date.now() - impBackArm < 3000) { impBackArm = 0; $('#impQuit').click(); } else { impBackArm = Date.now(); toast('もう一回押すと取り込みをやめる', 2500); } };
+  if (mode === 'vResult') return () => $('#bBack').click();
+  if (mode === 'vBusy') return () => $('#bCancel').click();
+  return null; }
+setInterval(() => { const on = !!backTarget(); if (backBtn.classList.contains('on') !== on) { backBtn.classList.toggle('on', on); document.body.classList.toggle('hasback', on); } }, 250);
+backBtn.addEventListener('click', () => { const f = backTarget(); if (f) f(); });
 window.__bn = { roadAlign, edgeAlign, autoAlign, priorFix, onFix: (...a) => onFix(...a), get R() { return R; }, doPlan, startNav, stopNav, painted, map, IMP, snap, classifyCells, cellGeom, cellsInView, applyStatus, setCenter: (lat, lon, z) => map.jumpTo({ center: [lon, lat], zoom: z || 14 }) };
 }
