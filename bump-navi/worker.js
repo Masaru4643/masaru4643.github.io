@@ -2,13 +2,16 @@
    - 道路データ：Overpassからタイル単位で取得し端末に30日キャッシュ
    - ルート：曲がり方（右左折・Uターン）にコストを付けた「進行方向つき」最短路で、霧マスを巡回
    - 走り方プロファイル：徹底／バランス／ゆったり＋細かい設定（埋める割合・曲がり・Uターン・細い道） */
-if (typeof h3 === 'undefined') importScripts('https://unpkg.com/h3-js@4.1.0/dist/h3-js.umd.js');
+if (typeof h3 === 'undefined') importScripts('lib/h3-js.umd.js');
 const RES = 10, SAMPLE = 15;
 let R_PAINT = 52;  // 実測：走った道から中心まで50m以内のマスは98〜100%、50〜60mは90〜98%塗れる（大阪・川西のスクショ7枚で検証）
 const DRIVE = new Set(['trunk','trunk_link','primary','primary_link','secondary','secondary_link','tertiary','tertiary_link','unclassified','residential','living_street']);
 const MAJOR = 'trunk|trunk_link|primary|primary_link|secondary|secondary_link|tertiary|tertiary_link';
 const ALL = MAJOR + '|unclassified|residential|living_street';
-const NO = new Set(['no','private']);
+const NO = new Set(['no','private','agricultural','forestry','delivery','emergency','use_sidepath','discouraged']);
+const YES = new Set(['yes','permissive','designated','destination','customers']);
+let OPT = { avoidToll: true };
+const CACHE_V = 'v5:';   // 道路キャッシュの版（右左折禁止・制限速度などを足したので取り直す）
 const ENDPOINTS = ['https://overpass-api.de/api/interpreter','https://overpass.private.coffee/api/interpreter',
   'https://overpass.kumi.systems/api/interpreter','https://maps.mail.ru/osm/tools/overpass/api/interpreter'];
 const RAD = Math.PI/180;
@@ -74,35 +77,53 @@ async function overpass(q, endpoints) {
 async function fetchRoads(areaBoxes, corridorBox, endpoints) {
   const need = new Set(); for (const b of areaBoxes) for (const k of tilesFor(b, 'a')) need.add(k);
   if (corridorBox) for (const k of tilesFor(corridorBox, 'm')) need.add(k);
-  const have = new Map(), miss = [];
-  for (const k of need) { const v = await idbGet(k); if (v && Date.now() - v.t < MAXAGE) have.set(k, v.w); else miss.push(k); }
+  const have = new Map(), haveR = new Map(), miss = [];
+  for (const k of need) { const v = await idbGet(CACHE_V + k); if (v && Date.now() - v.t < MAXAGE) { have.set(k, v.w); haveR.set(k, v.r || []); } else miss.push(k); }
   for (let i = 0; i < miss.length; i += 10) {
     const part = miss.slice(i, i + 10);
     say(`道路データを取得中（${Math.min(i + 10, miss.length)}/${miss.length}区画・キャッシュ済み${have.size}区画）`, 5 + Math.round(15 * i / Math.max(1, miss.length)));
     const qs = part.map(k => `way["highway"~"^(${k[0] === 'a' ? ALL : MAJOR})$"](${bb(tileBox(k))});`).join('');
-    const els = await overpass(`[out:json][timeout:90];(${qs});out body geom qt;`, endpoints);
+    const rq = part.map(k => `relation["type"="restriction"](${bb(tileBox(k))});`).join('');
+    const els = await overpass(`[out:json][timeout:90];(${qs});out body geom qt;(${rq});out body qt;`, endpoints);
+    const perR = new Map(part.map(k => [k, []]));
+    for (const r of els) { if (r.type !== 'relation' || !r.members) continue; const t = r.tags || {};
+      let kind = t['restriction:motorcycle'] || t['restriction:motor_vehicle'] || t.restriction; if (!kind) continue;
+      if (/motorcycle|motorcar|motor_vehicle/.test(t.except || '')) continue;
+      const fr = r.members.find(m => m.role === 'from' && m.type === 'way'), via = r.members.filter(m => m.role === 'via'), to = r.members.find(m => m.role === 'to' && m.type === 'way');
+      if (!fr || !to || via.length !== 1 || via[0].type !== 'node') continue;
+      const rr = [fr.ref, via[0].ref, to.ref, kind.startsWith('only_') ? 1 : 0];
+      for (const k of part) perR.get(k).push(rr); }
     const per = new Map(part.map(k => [k, []]));
     for (const w of els) { if (w.type !== 'way' || !w.geometry) continue;
       let s = 90, n = -90, we = 180, e = -180; for (const p of w.geometry) { if (!p) continue; s = Math.min(s, p.lat); n = Math.max(n, p.lat); we = Math.min(we, p.lon); e = Math.max(e, p.lon); }
       const major = new RegExp('^(' + MAJOR + ')$').test((w.tags || {}).highway || '');
-      const t = {}; for (const k of ['highway','oneway','junction','access','motor_vehicle','motorcycle','vehicle','motorroad','area','name','ref','oneway:motorcycle']) if (w.tags && w.tags[k] != null) t[k] = w.tags[k];
+      const t = {}; for (const k of ['highway','oneway','junction','access','motor_vehicle','motorcycle','vehicle','motorroad','area','name','ref','oneway:motorcycle','maxspeed','toll','access:conditional','vehicle:conditional','motor_vehicle:conditional','motorcycle:conditional']) if (w.tags && w.tags[k] != null) t[k] = w.tags[k];
       const cw = { id: w.id, n: w.nodes, g: w.geometry.flatMap(p => p ? [+p.lat.toFixed(7), +p.lon.toFixed(7)] : [NaN, NaN]), t };
       for (const k of part) { if (k[0] === 'm' && !major) continue; const b = tileBox(k); if (n < b[0] || s > b[2] || e < b[1] || we > b[3]) continue; per.get(k).push(cw); } }
-    for (const [k, w] of per) { have.set(k, w); await idbPut({ k, t: Date.now(), w }); }
+    for (const [k, w] of per) { have.set(k, w); await idbPut({ k: CACHE_V + k, t: Date.now(), w, r: perR.get(k) }); haveR.set(k, perR.get(k)); }
   }
   const els = [];
   for (const w of have.values()) for (const cw of w) els.push({ type: 'way', id: cw.id, nodes: cw.n, tags: cw.t, geometry: Array.from({ length: cw.g.length / 2 }, (_, i) => isNaN(cw.g[2*i]) ? null : { lat: cw.g[2*i], lon: cw.g[2*i+1] }) });
+  const rs = new Set(); for (const r of haveR.values()) for (const x of (r || [])) { const key = x.join(','); if (rs.has(key)) continue; rs.add(key); els.push({ type: 'restr', r: x }); }
   return els;
 }
 
 
 /* ---------- グラフ ---------- */
+// バイク（125cc）で通れる道だけ：高速・自動車専用道路・歩行者用・私道・時間規制のある道は使わない
 function drivable(t) {
   if (!DRIVE.has(t.highway)) return false;
   if (t.motorroad === 'yes' || t.area === 'yes') return false;
-  for (const k of ['access','vehicle','motor_vehicle','motorcycle']) if (NO.has(t[k])) return false;
+  if (t.oneway === 'reversible' || t.oneway === 'alternating') return false;
+  if (OPT.avoidToll && t.toll === 'yes') return false;
+  // 細かい指定ほど優先：motorcycle > motor_vehicle > vehicle > access
+  for (const k of ['motorcycle', 'motor_vehicle', 'vehicle', 'access']) { const v = t[k]; if (v == null) continue; if (NO.has(v)) return false; if (YES.has(v)) break; }
+  // 時間帯で通れなくなる道（歩行者天国・スクールゾーン等）は避ける
+  for (const k of ['motorcycle:conditional', 'motor_vehicle:conditional', 'vehicle:conditional', 'access:conditional']) if (/^\s*no\b/.test(t[k] || '')) return false;
   return true;
 }
+const DEFSPD = { trunk: 50, trunk_link: 40, primary: 50, primary_link: 40, secondary: 40, secondary_link: 35, tertiary: 40, tertiary_link: 30, unclassified: 30, residential: 25, living_street: 15 };
+function speedOf(t) { const m = parseInt(t.maxspeed, 10); return { lim: m > 0 && m < 130 ? m : 0, kmh: Math.min(m > 0 ? m : 60, DEFSPD[t.highway] || 30) }; }
 function dirOf(t) {
   if (t['oneway:motorcycle'] === 'no') return 0;
   const o = t.oneway;
@@ -114,22 +135,25 @@ function dirOf(t) {
 
 const CLS = { trunk: 0, trunk_link: 0, primary: 0, primary_link: 0, secondary: 0, secondary_link: 0, tertiary: 1, tertiary_link: 1, unclassified: 2, residential: 3, living_street: 4 };
 function buildGraph(elements) {
-  const coord = new Map(), nbr = new Map(), seg = new Map(), names = new Map(), cls = new Map(), seen = new Set();
+  const coord = new Map(), nbr = new Map(), seg = new Map(), names = new Map(), cls = new Map(), seen = new Set(), segWay = new Map(), segSpd = new Map(), restr = [];
   const addN = (a, b) => { let s = nbr.get(a); if (!s) nbr.set(a, s = new Set()); s.add(b); };
   for (const w of elements) {
+    if (w.type === 'restr') { if (!OPT.noRestr) restr.push(w.r); continue; }
     if (w.type !== 'way' || !w.geometry || seen.has(w.id)) continue; seen.add(w.id);
     const t = w.tags || {}; if (!drivable(t)) continue;
-    const d = dirOf(t), nm = t.name || t.ref || '', c = CLS[t.highway] ?? 3;
+    const d = dirOf(t), nm = t.name || t.ref || '', c = CLS[t.highway] ?? 3, sp = speedOf(t), dst = /destination/.test((t.access || '') + (t.motor_vehicle || '') + (t.vehicle || ''));
     for (let i = 0; i + 1 < w.nodes.length; i++) {
       const a = w.nodes[i], b = w.nodes[i+1]; if (a === b || !w.geometry[i] || !w.geometry[i+1]) continue;
       coord.set(a, [w.geometry[i].lat, w.geometry[i].lon]); coord.set(b, [w.geometry[i+1].lat, w.geometry[i+1].lon]);
       addN(a, b); addN(b, a);
       if (d >= 0) seg.set(a + '>' + b, 1);
       if (d <= 0) seg.set(b + '>' + a, 1);
-      names.set(a + '>' + b, nm); names.set(b + '>' + a, nm); cls.set(a + '>' + b, c); cls.set(b + '>' + a, c);
+      names.set(a + '>' + b, nm); names.set(b + '>' + a, nm); cls.set(a + '>' + b, dst ? 4 : c); cls.set(b + '>' + a, dst ? 4 : c);
+      segWay.set(a + '>' + b, w.id); segWay.set(b + '>' + a, w.id); segSpd.set(a + '>' + b, sp); segSpd.set(b + '>' + a, sp);
     }
   }
   const inter = new Set(); for (const [n, s] of nbr) if (s.size !== 2) inter.add(n);
+  for (const r of restr) if (nbr.has(r[1])) inter.add(r[1]);  // 規制のある交差点で道を区切る
   const chains = [], done = new Set();
   for (const u of inter) for (const nb of nbr.get(u)) {
     if (done.has(u + '>' + nb)) continue;
@@ -141,19 +165,28 @@ function buildGraph(elements) {
   }
   const idx = new Map(), lat = [], lon = [];
   const nid = o => { let i = idx.get(o); if (i === undefined) { i = lat.length; idx.set(o, i); const c = coord.get(o); lat.push(c[0]); lon.push(c[1]); } return i; };
-  const E = { u: [], v: [], len: [], g0: [], gn: [], name: [], chain: [], cls: [] }, gl = [];
+  const E = { u: [], v: [], len: [], g0: [], gn: [], name: [], chain: [], cls: [], w0: [], w1: [], sec: [], lim: [] }, gl = [];
   chains.forEach((ch, ci) => {
     let L = 0; for (let i = 0; i + 1 < ch.length; i++) { const a = coord.get(ch[i]), b = coord.get(ch[i+1]); L += hav(a[0], a[1], b[0], b[1]); }
     let fwd = true, bwd = true;
     for (let i = 0; i + 1 < ch.length; i++) { if (!seg.has(ch[i] + '>' + ch[i+1])) fwd = false; if (!seg.has(ch[i+1] + '>' + ch[i])) bwd = false; }
     const nm = names.get(ch[0] + '>' + ch[1]) || '', c = cls.get(ch[0] + '>' + ch[1]) ?? 3;
     const put = (arr) => { E.u.push(nid(arr[0])); E.v.push(nid(arr[arr.length-1])); E.len.push(Math.max(L, 0.5)); E.g0.push(gl.length/2); E.gn.push(arr.length);
-      for (const o of arr) { const cc = coord.get(o); gl.push(cc[0], cc[1]); } E.name.push(nm); E.chain.push(ci); E.cls.push(c); };
+      for (const o of arr) { const cc = coord.get(o); gl.push(cc[0], cc[1]); } E.name.push(nm); E.chain.push(ci); E.cls.push(c);
+      E.w0.push(segWay.get(arr[0] + '>' + arr[1]) || 0); E.w1.push(segWay.get(arr[arr.length-2] + '>' + arr[arr.length-1]) || 0);
+      let sec = 0, lim = 0; for (let i = 0; i + 1 < arr.length; i++) { const a = coord.get(arr[i]), b = coord.get(arr[i+1]), sp = segSpd.get(arr[i] + '>' + arr[i+1]) || { kmh: 30, lim: 0 };
+        sec += hav(a[0], a[1], b[0], b[1]) / (sp.kmh * 0.78 / 3.6); if (!lim) lim = sp.lim; } E.sec.push(sec); E.lim.push(lim); };
     if (fwd) put(ch); if (bwd) put(ch.slice().reverse());
   });
   const g = { n: lat.length, lat: Float64Array.from(lat), lon: Float64Array.from(lon), m: E.u.length,
     eu: Int32Array.from(E.u), ev: Int32Array.from(E.v), elen: Float64Array.from(E.len), g0: Int32Array.from(E.g0), gn: Int32Array.from(E.gn),
-    geo: Float64Array.from(gl), ename: E.name, echain: Int32Array.from(E.chain), ecls: Uint8Array.from(E.cls) };
+    geo: Float64Array.from(gl), ename: E.name, echain: Int32Array.from(E.chain), ecls: Uint8Array.from(E.cls),
+    ew0: Float64Array.from(E.w0), ew1: Float64Array.from(E.w1), esec: Float32Array.from(E.sec), elim: Uint8Array.from(E.lim) };
+  g.osm = new Float64Array(g.n); for (const [o, i] of idx) g.osm[i] = +o;
+  // 右左折禁止・指定方向のみ（from道 → via交差点 → to道）
+  g.rno = new Map(); g.ronly = new Map();
+  for (const [f, v, t, only] of restr) { const k = f + '|' + v; const M = only ? g.ronly : g.rno; let s = M.get(k); if (!s) M.set(k, s = new Set()); s.add(t); }
+  g.nRestr = restr.length;
   keepSCC(g);
   // 道の向き（入口・出口）と、逆向きの相方
   g.sB = new Float32Array(g.m); g.eB = new Float32Array(g.m); g.twin = new Int32Array(g.m).fill(-1);
@@ -206,8 +239,16 @@ class Heap { constructor() { this.k = []; this.v = []; }
     return top; }
   get size() { return this.k.length; } topKey() { return this.k[0]; } }
 let PROF = makeProfile({}), WMUL = null;
+function banned(g, e, f) {
+  if (!g.rno || (!g.rno.size && !g.ronly.size)) return false;
+  const k = g.ew1[e] + '|' + g.osm[g.ev[e]];
+  const no = g.rno.get(k); if (no && no.has(g.ew0[f])) return true;
+  const only = g.ronly.get(k); if (only && !only.has(g.ew0[f])) return true;
+  return false;
+}
 function turnCost(g, e, f) {
-  if (g.twin[e] === f) return g.odeg[g.ev[e]] <= 1 ? PROF.dead : PROF.u;
+  if (banned(g, e, f)) return Infinity;
+  if (g.twin[e] === f) return g.odeg[g.ev[e]] <= 1 ? PROF.dead : PROF.u * (g.ecls[e] === 0 ? 3 : 1);  // 幹線でのUターンは特に避ける
   const t = Math.abs(rel(g.sB[f], g.eB[e])), right = rel(g.sB[f], g.eB[e]) > 0;
   if (t < 28) return 0; if (t < 55) return PROF.slight;
   const base = right ? PROF.right : PROF.left; return t > 140 ? base * 1.6 : base;
@@ -338,6 +379,15 @@ function improve(g, dep, goal, req, timeMs) {
     for (let i = 0; i < best.length && Date.now() - t0 < timeMs; i++) { const e = best[i], tw = g.twin[e]; if (tw < 0) continue;
       const a = S(best, i), b = U(best, i+1), d = D(a, tw) + D(tw, b) - D(a, e) - D(e, b);
       if (d < -1) { const c = best.slice(); c[i] = tw; if (ok(c)) { best = c; changed = true; } } }
+    // 区間を逆向きに回る（2-opt）：行って戻ってを減らす
+    for (let i = 0; i < best.length && Date.now() - t0 < timeMs; i++) {
+      for (let j = i + 1; j < Math.min(best.length, i + 25) && Date.now() - t0 < timeMs; j++) {
+        let okT = true; for (let k = i; k <= j; k++) if (g.twin[best[k]] < 0) { okT = false; break; } if (!okT) break;
+        const a = S(best, i), b = U(best, j+1);
+        let oldC = D(a, best[i]) + D(best[j], b), newC = D(a, g.twin[best[j]]) + D(g.twin[best[i]], b);
+        for (let k = i; k < j; k++) { oldC += D(best[k], best[k+1]); newC += D(g.twin[best[k+1]], g.twin[best[k]]); }
+        if (newC < oldC - 1) { const mid = best.slice(i, j + 1).reverse().map(e => g.twin[e]); const c = best.slice(0, i).concat(mid, best.slice(j + 1));
+          if (ok(c)) { best = c; changed = true; } } } }
   }
   return best;
 }
@@ -375,7 +425,13 @@ function routeFromEdges(g, es) {
     if (type) man.push({ i, d: cum[i], type, angle: Math.round(t), name: g.ename[eout] || '' });
   }
   man.push({ i: pts.length - 1, d: L, type: 'arrive', angle: 0, name: '' });
-  return { pts, cum, man, L, es, estart };
+  // 所要時間：道ごとの速さ（制限速度・道の種類）＋交差点・曲がりの待ち
+  let sec = 0; const lims = [];
+  for (let k = 0; k < es.length; k++) { const e = es[k]; sec += g.esec ? g.esec[e] : g.elen[e] / 4.7;
+    if (k) { const t = Math.abs(rel(g.sB[e], g.eB[es[k-1]])), right = rel(g.sB[e], g.eB[es[k-1]]) > 0;
+      sec += g.twin[es[k-1]] === e ? 25 : t >= 48 ? (right ? 14 : 8) : (g.odeg[g.eu[e]] >= 2 ? 3 : 0); }
+    const lm = g.elim ? g.elim[e] : 0, d0 = cum[estart[k]] || 0; if (!lims.length || lims[lims.length-1][1] !== lm) lims.push([d0, lm]); }
+  return { pts, cum, man, L, es, estart, sec, lims };
 }
 function cellsAlong(pts, R) { const s = new Set(); for (let i = 0; i < pts.length; i++) { const [a, b] = pts[i];
   const sm = [[a, b]]; if (i + 1 < pts.length) { const [c, d] = pts[i+1], L = hav(a, b, c, d), k = Math.ceil(L / 10); for (let j = 1; j < k; j++) sm.push([a + (c-a)*j/k, b + (d-b)*j/k]); }
@@ -385,13 +441,22 @@ function cellsAlong(pts, R) { const s = new Set(); for (let i = 0; i < pts.lengt
 /* ---------- メイン：ルート計画 ---------- */
 function bboxAround2(lat, lon, m) { return bboxAround(lat, lon, m); }
 async function plan(p) {
-  const { start, goal, center, budgetKm, painted, fog, unknownIsFog, radiusM } = p;
+  let { start, goal, center, budgetKm, painted, fog, unknownIsFog, radiusM } = p;
+  OPT.avoidToll = p.avoidToll !== false; OPT.noRestr = !!p._noRestr;
+  // 指で描いた範囲：その中の霧マスだけを狙う
+  const area = Array.isArray(p.area) && p.area.length >= 3 ? p.area.filter(q => Array.isArray(q) && isFinite(q[0]) && isFinite(q[1])).slice(0, 2000) : null;
+  const inArea = area ? (la, lo) => { let c = false; for (let i = 0, j = area.length - 1; i < area.length; j = i++) { const [yi, xi] = area[i], [yj, xj] = area[j];
+      if ((yi > la) !== (yj > la) && lo < (xj - xi) * (la - yi) / (yj - yi) + xi) c = !c; } return c; } : null;
+  if (area) { let a = 0, b = 0; for (const q of area) { a += q[0]; b += q[1]; } center = [a / area.length, b / area.length];
+    let mx = 0; for (const q of area) mx = Math.max(mx, hav(center[0], center[1], q[0], q[1]));
+    if (mx > 4500) throw new Error('描いた範囲が広すぎる（半径4.5kmくらいまで）。もう少し小さく囲って');
+    radiusM = mx + 250; budgetKm = Math.max(budgetKm || 0, 400); }
   if (p.rPaint) R_PAINT = Math.max(40, Math.min(62, p.rPaint));
   PROF = makeProfile(p);
   const paintedSet = new Set(painted || []), fogSet = new Set(fog || []);
   const viaPts = (p.via || []).filter(Boolean);
   const commute = hav(start[0], start[1], center[0], center[1]) + hav(center[0], center[1], goal[0], goal[1]);
-  if (commute > 60000) throw new Error('出発地とエリアが離れすぎ（片道30km以上）。十字をもっと近くに合わせて');
+  if (commute > 60000) throw new Error(area ? '出発地と描いた範囲が離れすぎ（片道30km以上）' : '出発地とエリアが離れすぎ（片道30km以上）。十字をもっと近くに合わせて');
   const areaKm = Math.max(4, budgetKm - commute/1000 * 1.15);
   const estCells = areaKm * 1000 / 140 / Math.max(0.6, PROF.cover), estR = Math.sqrt(estCells * 15000 / Math.PI);
   const fetchR = radiusM || Math.min(3800, Math.max(800, estR * 2 + 400));
@@ -414,13 +479,13 @@ async function plan(p) {
   prepTrans(G);
   const cand = new Set(); for (let e = 0; e < G.m; e++) if (G.alive[e]) for (const c of G.ecells[e]) cand.add(c);
   const pool = [];
-  for (const c of cand) { if (!isOpen(c)) continue; const cc = cellCenter(c), d = hav(center[0], center[1], cc[0], cc[1]); if (d <= fetchR - 150) pool.push([d, c]); }
+  for (const c of cand) { if (!isOpen(c)) continue; const cc = cellCenter(c), d = hav(center[0], center[1], cc[0], cc[1]); if (inArea ? inArea(cc[0], cc[1]) : d <= fetchR - 150) pool.push([d, c]); }
   pool.sort((a, b) => a[0] - b[0]);
-  if (!pool.length) throw new Error('このあたりに未開拓のマスがない（もう全部塗れてる？）');
+  if (!pool.length) throw new Error(area ? '描いた範囲に、道で行ける未開拓のマスがない' : 'このあたりに未開拓のマスがない（もう全部塗れてる？）');
   const unreach = [];
   { const cc0 = h3.latLngToCell(center[0], center[1], RES), ring = Math.ceil((fetchR - 150) / 131);
     for (const c of h3.gridDisk(cc0, Math.min(ring, 40))) { if (cand.has(c) || !isOpen(c)) continue;
-      const q = cellCenter(c); if (hav(center[0], center[1], q[0], q[1]) <= Math.min(fetchR - 150, 1600)) unreach.push(c); } }
+      const q = cellCenter(c); if (inArea ? inArea(q[0], q[1]) : hav(center[0], center[1], q[0], q[1]) <= Math.min(fetchR - 150, 1600)) unreach.push(c); } }
   // 経由地（ピン・夜景スポットなど）は必ず通る：その地点の最寄りの道を必須にする
   const viaEdges = viaPts.map(v => { let best = -1, bs = Infinity; for (let e = 0; e < G.m; e++) { if (!G.alive[e]) continue; const o = G.g0[e], n = G.gn[e];
       for (let i = 0; i < n; i++) { const d = hav(v[0], v[1], G.geo[2*(o+i)], G.geo[2*(o+i)+1]); if (d < bs) { bs = d; best = e; } } } return best; }).filter(e => e >= 0);
@@ -445,7 +510,7 @@ async function plan(p) {
   const tooShort = !best; if (!best) best = { k: lo };
   say('2通りの回り方を比べて、遠回りを削っています', 72);
   const finish = k => { let bestR = null;
-    for (const mode of [0, 1]) { const { tg, r } = pickTargets(k, mode); let req = withVia(r.req); req = improve(G, dep, gl, req, 1600);
+    for (const mode of [0, 1]) { const { tg, r } = pickTargets(k, mode); let req = withVia(r.req); req = improve(G, dep, gl, req, p.optMs || 1600);
       const es = expand(G, dep, req, gl), L = lenOf(G, es), c = routeCost(G, es);
       const cand2 = { k, es, L, c, tg, mode }; const fits = L <= budget;
       if (!bestR || (fits && !bestR.fits) || (fits === bestR.fits && (fits ? c < bestR.c : L < bestR.L))) bestR = Object.assign(cand2, { fits }); }
@@ -461,7 +526,7 @@ async function plan(p) {
   const skipped = pool.slice(0, fin.k).map(x => x[1]).filter(c => !tset.has(c) && !along.has(c));
   let turns = 0, uturns = 0; for (const m of R.man) { if (m.type === 'arrive') continue; turns++; if (m.type === 'uturn' || m.type === 'deadend') uturns++; }
   ROUTE = { es: R.es, estart: R.estart, cum: R.cum };
-  return { pts: R.pts, cum: R.cum, man: R.man, km: R.L / 1000, targets: fin.tg, hit, paintNew: newFog + newUnknown, newFog, newUnknown, poolSize: pool.length,
+  return { pts: R.pts, cum: R.cum, man: R.man, km: R.L / 1000, sec: R.sec, lims: R.lims, nRestr: G.nRestr || 0, area: !!area, targets: fin.tg, hit, paintNew: newFog + newUnknown, newFog, newUnknown, poolSize: pool.length,
     unreach, skipped, tooShort, minKm: tooShort ? R.L / 1000 : null, turns, uturns, rPaint: R_PAINT,
     seg: [first >= 0 ? R.cum[first] / 1000 : 0, lastI >= 0 ? R.cum[lastI] / 1000 : R.L / 1000], mode: fin.mode };
 }
@@ -561,7 +626,7 @@ function rejoinCore(src, ahead, progress) {
 }
 function partRoute(es, pos) { // 今の位置から始まるルート片（最後の「到着」は除く）
   const R = routeFromEdges(G, es); R.pts.unshift([pos[0], pos[1]]); const off = hav(pos[0], pos[1], R.pts[1][0], R.pts[1][1]);
-  R.cum = [0].concat(R.cum.map(c => c + off)); R.man.forEach(m => { m.i += 1; m.d += off; }); R.man = R.man.filter(m => m.type !== 'arrive');
+  R.cum = [0].concat(R.cum.map(c => c + off)); R.man.forEach(m => { m.i += 1; m.d += off; }); R.man = R.man.filter(m => m.type !== 'arrive'); if (R.lims) R.lims.forEach(x => { x[0] += off; }); if (R.lims && R.lims.length) R.lims[0][0] = 0;
   return R;
 }
 async function rejoin(p) { // {pos, heading, ahead, progress}
@@ -623,4 +688,5 @@ onmessage = async (ev) => {
     postMessage({ id, type: 'done', result });
   } catch (e) { postMessage({ id, type: 'error', message: e.message || String(e) }); }
 };
-if (typeof module !== 'undefined') module.exports = { plan, reroute, rejoin, detourLine, _i: () => ({ G, ROUTE, buildGraph, edgeCells, setTargets, construct, improve, expand, routeFromEdges, makeProfile, cellsAlong, setProf: p => { PROF = p; }, setR: r => { R_PAINT = r; } }) };
+function restrEls(els) { const out = []; for (const r of els) { if (r.type !== 'relation' || !r.members || (r.tags || {}).type !== 'restriction') continue; const t = r.tags; const kind = t['restriction:motorcycle'] || t['restriction:motor_vehicle'] || t.restriction; if (!kind || /motorcycle|motorcar|motor_vehicle/.test(t.except || '')) continue; const fr = r.members.find(m => m.role === 'from' && m.type === 'way'), via = r.members.filter(m => m.role === 'via'), to = r.members.find(m => m.role === 'to' && m.type === 'way'); if (!fr || !to || via.length !== 1 || via[0].type !== 'node') continue; out.push({ type: 'restr', r: [fr.ref, via[0].ref, to.ref, kind.startsWith('only_') ? 1 : 0] }); } return out; }
+if (typeof module !== 'undefined') module.exports = { _banned: banned, _restrEls: restrEls, plan, reroute, rejoin, detourLine, _i: () => ({ turnCost, G, ROUTE, buildGraph, edgeCells, setTargets, construct, improve, expand, routeFromEdges, makeProfile, cellsAlong, setProf: p => { PROF = p; }, setR: r => { R_PAINT = r; } }) };

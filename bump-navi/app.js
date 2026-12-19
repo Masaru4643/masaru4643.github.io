@@ -1,4 +1,6 @@
-/* Bump開拓ナビ v3 メイン */
+/* Bump開拓ナビ v3.6 メイン */
+// 他のサイトの中に埋め込まれて使われるのを防ぐ（なりすまし対策）
+try { if (window.top !== window.self) { window.top.location.href = window.self.location.href; } } catch (e) { document.documentElement.style.display = 'none'; throw new Error('framed'); }
 {
 const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAll(s)];
 const RAD = Math.PI / 180;
@@ -10,7 +12,7 @@ const store = {
 };
 let painted = new Set(store.get('painted', [])), fogKnown = new Set(store.get('fog', []));
 const S = Object.assign({ budget: 40, start: 'gps', goal: 'start', voice: true, voiceProg: true, unknownIsFog: true, sim: 4, home: null, center: [135.5, 34.67], zoom: 13,
-  dark: 'auto', lastPos: null, style: 'balance', cover: null, turnLevel: null, uturn: null, narrow: null, via: [], goalPt: null, spots: [], rPaint: 52, calib: null }, store.get('settings', {}));
+  dark: 'auto', lastPos: null, style: 'balance', cover: null, turnLevel: null, uturn: null, narrow: null, via: [], goalPt: null, spots: [], rPaint: 52, calib: null, fogColor: 'blue', fogAlpha: 45, avoidToll: true, showSpd: true, spdWarn: true, fuelKm: 200, breakMin: 120, privacy: true, area: null, recent: [] }, store.get('settings', {}));
 const saveS = () => store.set('settings', S);
 let savePaintedT = 0; const savePainted = () => { unionDirty = true; clearTimeout(savePaintedT); savePaintedT = setTimeout(() => { store.set('painted', [...painted]); unionDirty = true; mirrorSave(); mirrorSave(); }, 800); };
 const saveFog = () => { unionDirty = true; store.set('fog', [...fogKnown]); mirrorSave(); };
@@ -21,6 +23,7 @@ const fmtKm = m => m >= 1000 ? (m / 1000).toFixed(1) + 'km' : Math.round(m / 10)
 /* ---------- 地図 ---------- */
 const STYLE = 'https://tiles.openfreemap.org/styles/positron';
 const RASTER = { version: 8, sources: { osm: { type: 'raster', tiles: ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'], tileSize: 256, attribution: '© OpenStreetMap contributors' } }, layers: [{ id: 'osm', type: 'raster', source: 'osm' }] };
+try { maplibregl.setWorkerUrl('lib/maplibre-gl-csp-worker.js'); } catch (e) {}
 const map = new maplibregl.Map({ container: 'map', style: STYLE, center: S.center, zoom: S.zoom, attributionControl: { compact: true }, pitchWithRotate: false, dragRotate: false, preserveDrawingBuffer: true });
 let styleFailed = false;
 map.on('error', e => { if (!styleFailed && !map.isStyleLoaded() && /style|fetch|Failed|NetworkError/i.test(String(e.error && e.error.message))) { styleFailed = true; map.setStyle(RASTER); } });
@@ -40,7 +43,7 @@ map.on('style.load', () => {
   ready = false;
   for (const l of map.getStyle().layers) if (l.type === 'symbol' && l.layout && l.layout['text-field']) { try { map.setLayoutProperty(l.id, 'text-field', ['coalesce', ['get', 'name:ja'], ['get', 'name']]); } catch (e) {} }
   if (isDark()) darken();
-  addLayers(); ready = true; refreshFog(); drawRoute(); navLook(); updEst();
+  addLayers(); ready = true; refreshFog(); drawRoute(); navLook(); updEst(); drawArea();
 });
 try { new ResizeObserver(() => document.documentElement.style.setProperty('--sheetH', $('#sheet').offsetHeight + 'px')).observe(document.getElementById('sheet')); } catch (e) {}
 if (window.matchMedia) { const mq = matchMedia('(prefers-color-scheme: dark)'); if (mq.addEventListener) mq.addEventListener('change', () => { if (S.dark === 'auto') map.setStyle(styleFailed ? RASTER : STYLE); }); }
@@ -75,8 +78,7 @@ function addLayers() {
   map.addLayer({ id: 'ahead-arrows', type: 'symbol', source: 'ahead', minzoom: 13, layout: { 'symbol-placement': 'line', 'symbol-spacing': 60, 'icon-image': 'chev', 'icon-size': ['interpolate', ['linear'], ['zoom'], 13, 0.55, 17, 1.1], 'icon-allow-overlap': true, 'icon-ignore-placement': true, 'icon-rotation-alignment': 'map' } });
 }
 function navLook() { if (!ready || !map.getLayer('fog')) return; const dk = isDark(), on = nav && !free;
-  map.setPaintProperty('fog', 'fill-opacity', ['match', ['get', 'k'], 2, on ? (dk ? 0.3 : 0.24) : (dk ? 0.5 : 0.45), 3, on ? 0.18 : (dk ? 0.3 : 0.4), 0, on ? (dk ? 0.3 : 0.24) : (dk ? 0.5 : 0.45), on ? (dk ? 0.3 : 0.24) : (dk ? 0.5 : 0.42)]);
-  map.setPaintProperty('fogU', 'fill-opacity', on ? (dk ? 0.3 : 0.24) : (dk ? 0.5 : 0.42));
+  applyFogStyle();
   map.setPaintProperty('route', 'line-gradient', on ? ['interpolate', ['linear'], ['line-progress'], 0, '#5b8cff', 1, '#5b8cff'] : ['interpolate', ['linear'], ['line-progress'], 0, '#2f6bff', 0.33, '#14b8a6', 0.66, '#f59e0b', 1, '#e3261c']);
   map.setPaintProperty('route', 'line-opacity', on ? 0.55 : 1); map.setPaintProperty('route-case', 'line-opacity', on ? 0.5 : 1);
   map.setLayoutProperty('route-arrows', 'visibility', on ? 'none' : 'visible');
@@ -134,6 +136,7 @@ const setStart = seg('#sStart', S.start, v => { S.start = v; saveS(); updEst(); 
 const setGoal = seg('#sGoal', S.goal, v => { S.goal = v; saveS(); updEst(); });
 seg('#sSim', S.sim, v => { S.sim = +v; saveS(); });
 seg('#sDark', S.dark, v => { S.dark = v; saveS(); map.setStyle(styleFailed ? RASTER : STYLE); });
+const fmtMin = m0 => { const m = Math.round(m0); return m >= 60 ? `${Math.floor(m/60)}時間${m%60 ? (m%60) + '分' : ''}` : `${m}分`; };
 const fmtTime = km => { const m = Math.round(km / 17 * 60); return m >= 60 ? `${Math.floor(m/60)}時間${m%60 ? (m%60) + '分' : ''}` : `${m}分`; };
 const bud = $('#budget'); bud.value = S.budget;
 const budText = () => { $('#budV').textContent = S.budget; $('#budT').textContent = `（目安 ${fmtTime(S.budget)}）`; };
@@ -156,10 +159,10 @@ $('#bAdvReset').addEventListener('click', () => { S.cover = S.turnLevel = S.utur
 syncAdv();
 function styleArgs() { const p = PRESET[S.style]; const o = { style: S.style };
   if (S.cover != null) o.cover = S.cover / 100; if (S.turnLevel != null) o.turnLevel = S.turnLevel; if (S.uturn != null && S.uturn !== 'normal') o.uturn = S.uturn;
-  if ((S.narrow ?? p.narrow) === 'avoid' && S.narrow != null) o.narrow = 'avoid'; return o; }
+  if ((S.narrow ?? p.narrow) === 'avoid' && S.narrow != null) o.narrow = 'avoid'; o.avoidToll = S.avoidToll !== false; return o; }
 // 十字まわりの目安（範囲・マス数・開拓率）
 let estT = 0;
-function updEst() { cancelAnimationFrame(estT); if (curTab !== 'plan') { const s0 = ready && map.getSource('est'); if (s0) s0.setData(empty()); return; } estT = requestAnimationFrame(() => {
+function updEst() { cancelAnimationFrame(estT); if (curTab !== 'plan' || S.area) { const s0 = ready && map.getSource('est'); if (s0) s0.setData(empty()); return; } estT = requestAnimationFrame(() => {
   if (!ready || mode !== 'vPlan') return; const src = map.getSource('est'); if (!src) return;
   const c = map.getCenter(), ctr = [c.lat, c.lng];
   const st = S.start === 'home' ? S.home : S.lastPos, gl = goalPoint(st);
@@ -204,7 +207,7 @@ $('#bFog').addEventListener('click', () => { fogOn = !fogOn; $('#bFog').setAttri
 let worker = null, reqId = 0; const pending = new Map();
 function getWorker() {
   if (worker) return worker;
-  worker = new Worker('worker.js?v=3.3.0');
+  worker = new Worker('worker.js?v=3.6.0');
   worker.onmessage = ev => { const m = ev.data;
     if (m.type === 'progress') { $('#busyMsg').textContent = m.msg; if (m.pct != null) $('#prog i').style.width = m.pct + '%'; return; }
     const p = pending.get(m.id); if (!p) return; pending.delete(m.id);
@@ -231,7 +234,7 @@ async function doPlan(args) {
 }
 function showResult(r) {
   $('#rTitle').textContent = r.tooShort ? '距離が足りないけど、最小のルートを作った' : 'ルートができた';
-  $('#rKm').textContent = r.km.toFixed(1); $('#rCells').textContent = r.paintNew; $('#rTime').textContent = fmtTime(r.km);
+  $('#rKm').textContent = r.km.toFixed(1); $('#rCells').textContent = r.paintNew; $('#rTime').textContent = r.sec ? fmtMin(r.sec / 60) : fmtTime(r.km);
   const a = r.seg[0], b = Math.max(r.seg[1] - r.seg[0], 0), c = Math.max(r.km - r.seg[1], 0), t = a + b + c || 1;
   const bars = $$('#bars i'); bars[0].style.width = (a / t * 100) + '%'; bars[1].style.width = (b / t * 100) + '%'; bars[2].style.width = (c / t * 100) + '%';
   $('#barl').innerHTML = ''; for (const [l, v] of [['行き', a], ['塗る区間', b], ['帰り', c]]) { const s = document.createElement('span'); s.textContent = `${l} ${v.toFixed(1)}km`; $('#barl').appendChild(s); }
@@ -248,12 +251,12 @@ $('#bPlan').addEventListener('click', async () => {
   } catch (e) { btn.disabled = false; btn.textContent = 'ルートを作る'; showErr(e.message); return; }
   btn.disabled = false; btn.textContent = 'ルートを作る';
   const goal = goalPoint(start); if (!goal) { showErr('ゴールが未設定。家を登録するか、ピンをゴールにして'); return; }
-  doPlan(Object.assign({ start, goal, center, budgetKm: S.budget, painted: [...painted], fog: [...fogKnown], unknownIsFog: S.unknownIsFog, via: S.via.map(v => [v.lat, v.lon]) }, styleArgs()));
+  doPlan(Object.assign({ start, goal, center, budgetKm: S.budget, area: S.area ? S.area.pts : null, painted: [...painted], fog: [...fogKnown], unknownIsFog: S.unknownIsFog, via: S.via.map(v => [v.lat, v.lon]) }, styleArgs()));
 });
 $('#bCancel').addEventListener('click', () => { if (worker) { worker.terminate(); worker = null; } pending.clear(); view('vPlan'); });
 $('#bBack').addEventListener('click', () => { R = null; targets = new Set(); unreach = new Set(); drawRoute(); refreshFog(); store.set('active', null); view('vPlan'); });
 function setRoute(r) {
-  R = { pts: r.pts, cum: r.cum, man: r.man, L: r.cum[r.cum.length - 1], prog: 0, mi: 0 };
+  R = { pts: r.pts, cum: r.cum, man: r.man, L: r.cum[r.cum.length - 1], prog: 0, mi: 0, lims: r.lims || [], sec: r.sec || 0 };
   R.man.forEach(m => { m.s1 = m.s2 = false; });
   drawRoute(); if (nav) updAhead(true);
 }
@@ -267,14 +270,14 @@ const today = () => { const d = new Date(); return `${d.getFullYear()}${String(d
 $('#bGpx').addEventListener('click', () => {
   if (!R) return;
   const g = ['<?xml version="1.0" encoding="UTF-8"?>', '<gpx version="1.1" creator="Bump開拓ナビ" xmlns="http://www.topografix.com/GPX/1/1">', `<trk><name>開拓ルート ${today()}</name><trkseg>`]
-    .concat(R.pts.map(p => `<trkpt lat="${p[0].toFixed(6)}" lon="${p[1].toFixed(6)}"/>`), ['</trkseg></trk>', '</gpx>']).join('\n');
+    .concat(privPts(R.pts).map(p => `<trkpt lat="${p[0].toFixed(6)}" lon="${p[1].toFixed(6)}"/>`), ['</trkseg></trk>', '</gpx>']).join('\n');
   download(new Blob([g], { type: 'application/gpx+xml' }), `bump-route-${today()}.gpx`);
 });
 function download(blob, name) { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000); }
 async function share(text) { try { if (navigator.share) { await navigator.share({ text }); return; } } catch (e) { if (e.name === 'AbortError') return; }
   try { await navigator.clipboard.writeText(text); toast('コピーした'); } catch (e) { toast('共有できなかった'); } }
 $('#bShare').addEventListener('click', () => { if (!lastResult) return; const r = lastResult;
-  share(`今日のBump開拓ルート：${r.km.toFixed(1)}km・${r.paintNew}マス塗る予定（目安${fmtTime(r.km)}）`); });
+  share(`今日のBump開拓ルート：${r.km.toFixed(1)}km・${r.paintNew}マス塗る予定（目安${r.sec ? fmtMin(r.sec / 60) : fmtTime(r.km)}）`); });
 
 /* ---------- 音 ---------- */
 let actx = null;
@@ -364,7 +367,8 @@ function paintAt(la, lo, acc) {
 }
 function onFix(la, lo, acc, heading, speed) {
   if (!nav) return;
-  if (lastFix && (acc == null || acc <= 40)) { const dd = hav(lastFix[0], lastFix[1], la, lo); if (dd < 300) rodeM += dd; }
+  if (lastFix && (acc == null || acc <= 40)) { const dd = hav(lastFix[0], lastFix[1], la, lo); if (dd < 300) { rodeM += dd; odoAdd(dd); } }
+  updSpeed(la, lo, speed);
   if ((acc == null || acc <= 30) && (!track.length || hav(track[track.length-1][0], track[track.length-1][1], la, lo) > 8)) track.push([+la.toFixed(6), +lo.toFixed(6)]);
   paintAt(la, lo, acc);
   if (Date.now() - lastSave > 15000) { lastSave = Date.now(); saveActive(); }
@@ -399,7 +403,7 @@ function onFix(la, lo, acc, heading, speed) {
     if (!m.s2 && dm <= near) { m.s2 = m.s1 = true; speak(m.type === 'via' ? `まもなく${m.name || '寄り道ポイント'}です` : `まもなく${PH[m.type]}${tail}`); }
   }
   $('#nLeft').textContent = ((R.L - R.prog) / 1000).toFixed(1);
-  { const el = (Date.now() - startedAt) / 3600000, kmh = rodeM > 2500 && el > 0.05 ? Math.max(8, Math.min(40, rodeM / 1000 / el)) : 17;
+  { const el = (Date.now() - startedAt) / 3600000, plan = R.sec ? (R.L / 1000) / (R.sec / 3600) : 17, kmh = rodeM > 2500 && el > 0.08 ? Math.max(8, Math.min(40, 0.5 * plan + 0.5 * rodeM / 1000 / el)) : plan;
     const eta = new Date(Date.now() + (R.L - R.prog) / 1000 / kmh * 3600000); $('#nLeftL').textContent = `残りkm・着${eta.getHours()}:${String(eta.getMinutes()).padStart(2, '0')}`; }
   $('#pbar').style.width = (R.prog / R.L * 100).toFixed(1) + '%';
   if (!eco) updAhead();
@@ -421,11 +425,12 @@ function aheadPts(len = 3500, step = 15) { const out = []; const c = R.cum; let 
 function spliceRoute(r) { // ワーカーが返した「今の位置→元のルートに合流」の部分を、残りのルートにつなぐ
   if (!r.part) return r;
   const j = R.cum.findIndex(c => c > r.joinD + 2); const last = r.pts[r.pts.length - 1], base = r.cum[r.cum.length - 1];
-  if (j < 0) { const L = base; return { pts: r.pts, cum: r.cum, man: r.man.concat([{ i: r.pts.length - 1, d: L, type: 'arrive', angle: 0, name: '' }]) }; }
+  if (j < 0) { const L = base; return { pts: r.pts, cum: r.cum, lims: r.lims || [], man: r.man.concat([{ i: r.pts.length - 1, d: L, type: 'arrive', angle: 0, name: '' }]) }; }
   const c0 = base + hav(last[0], last[1], R.pts[j][0], R.pts[j][1]);
   const pts = r.pts.concat(R.pts.slice(j)), cum = r.cum.concat(R.cum.slice(j).map(c => c0 + c - R.cum[j]));
   const man = r.man.concat(R.man.filter(m => m.d > r.joinD + 3).map(m => ({ i: m.i - j + r.pts.length, d: c0 + m.d - R.cum[j], type: m.type, angle: m.angle, name: m.name })));
-  return { pts, cum, man };
+  const lims = (r.lims || []).concat((R.lims || []).filter(x => x[0] > r.joinD).map(x => [c0 + x[0] - R.cum[j], x[1]]));
+  return { pts, cum, man, lims, sec: R.sec };
 }
 async function doReroute(la, lo, heading) {
   rerouting = true; lastReroute = Date.now(); $('#offr').style.display = 'block';
@@ -612,7 +617,7 @@ function openSet() {
   if (log.length) { const sum = document.createElement('div'); const a = document.createElement('b'), b = document.createElement('b'); a.textContent = '合計（試走を除く）'; b.textContent = `${tot[0].toFixed(1)}km・${tot[1]}マス`; sum.append(a, b); L.appendChild(sum); }
   for (const r of log.slice(0, 12)) { const row = document.createElement('div'); const a = document.createElement('span'), b = document.createElement('span');
     a.textContent = r.d + (r.sim ? '（試走）' : ''); b.textContent = `${r.km}km・${r.cells}マス・${r.min}分`; row.append(a, b); L.appendChild(row); }
-  renderPinList(); renderSnaps(); mSet.classList.add('on', 'astab'); if (curTab !== 'menu') { prevTab = curTab; curTab = 'menu'; markTabs(); }
+  renderPinList(); renderSnaps(); updOdoNote(); mSet.classList.add('on', 'astab'); if (curTab !== 'menu') { prevTab = curTab; curTab = 'menu'; markTabs(); }
 }
 const closeSet = () => { mSet.classList.remove('on'); mSet.classList.remove('astab'); dataNote(); if (curTab === 'menu') setTab(prevTab === 'menu' ? 'map' : prevTab); else updEst(); };
 $('#bSet').addEventListener('click', () => setTab('menu'));
@@ -628,7 +633,7 @@ $('#bHomeGps').addEventListener('click', async () => { try { S.home = await getP
 $('#bImport').addEventListener('click', () => $('#fileIn').click());
 $('#fileIn').addEventListener('change', async e => {
   const f = e.target.files[0]; if (!f) return;
-  try { const d = JSON.parse(await f.text()); const isCell = c => typeof c === 'string' && h3.isValidCell(c) && h3.getResolution(c) === 10;
+  try { if (f.size > 40e6) throw new Error('ファイルが大きすぎる（40MBまで）'); const d = JSON.parse(await f.text()); if (!d || typeof d !== 'object' || (d.painted && !Array.isArray(d.painted)) || (d.fog && !Array.isArray(d.fog))) throw new Error('霧データの形式じゃないみたい'); const isCell = c => typeof c === 'string' && h3.isValidCell(c) && h3.getResolution(c) === 10;
     const P = (d.painted || []).filter(isCell), F = (d.fog || []).filter(isCell);
     if (!P.length && !F.length) throw new Error('霧データの形式じゃないみたい');
     const r = applyStatus(P, F); toast(`読み込んだ：塗った ${r.np}／霧 ${r.nf}`, 3000); openSet();
@@ -1034,7 +1039,7 @@ function learnFromImports() {
 
 /* ---------- 場所を検索（OpenStreetMap Nominatim） ---------- */
 const mSearch = $('#mSearch');
-function openSearch() { mSearch.classList.add('on'); setTimeout(() => $('#seQ').focus(), 50); }
+function openSearch() { mSearch.classList.add('on'); if (!$('#seQ').value.trim()) showRecent(); setTimeout(() => $('#seQ').focus(), 50); }
 $('#bSearch').addEventListener('click', openSearch); $('#impFind').addEventListener('click', openSearch);
 $('#seClose').addEventListener('click', () => mSearch.classList.remove('on'));
 let seBusy = 0;
@@ -1045,7 +1050,7 @@ $('#seForm').addEventListener('submit', async e => { e.preventDefault(); const q
     list.textContent = ''; if (!js.length) { list.textContent = '見つからなかった。駅名や地名でも試して'; return; }
     for (const it of js) { const btn = document.createElement('button'); const nm = (it.name || it.display_name.split(',')[0]).trim();
       btn.innerHTML = `${esc(nm)}<small>${esc(it.display_name.split(',').slice(1, 4).join('、'))}</small>`;
-      btn.addEventListener('click', () => { mSearch.classList.remove('on'); if (nav) setFollow(false); map.jumpTo({ center: [+it.lon, +it.lat], zoom: Math.max(map.getZoom(), 14.5) }); toast(nm, 1500); });
+      btn.addEventListener('click', () => { addRecent(nm, +it.lat, +it.lon); mSearch.classList.remove('on'); if (nav) setFollow(false); map.jumpTo({ center: [+it.lon, +it.lat], zoom: Math.max(map.getZoom(), 14.5) }); toast(nm, 1500); });
       list.appendChild(btn); } }
   catch (err) { list.textContent = '検索できなかった（電波を確認）：' + err.message; } });
 /* ---------- データを消えにくく ---------- */
@@ -1274,6 +1279,112 @@ function showMuni(g) {
   map.fitBounds([[g.b[0], g.b[1]], [g.b[2], g.b[3]]], { padding: { top: 70, bottom: 90, left: 30, right: 80 }, duration: 600 });
   toast(`${g.name}：${pctTxt(g.n / g.t * 100)}`, 2500); }
 
+
+/* ---------- v3.6 霧の色と濃さ ---------- */
+const FOGC = { blue: ['#6f95e8', '#3b6fd8', '青'], white: ['#eef1f6', '#c9d1de', '白（Bump風）'], gray: ['#7d8590', '#555d67', '灰色'], purple: ['#9b7bea', '#6d4fd1', '紫'], green: ['#45b98a', '#2a9468', '緑'], black: ['#2a2f38', '#14181e', '黒'] };
+function applyFogStyle() { if (!ready || !map.getLayer('fog')) return;
+  const [c0, c1] = FOGC[S.fogColor] || FOGC.blue, a = Math.max(0.1, Math.min(0.9, (S.fogAlpha ?? 45) / 100)), on = nav && !free, f = on ? 0.55 : 1;
+  map.setPaintProperty('fog', 'fill-color', ['match', ['get', 'k'], 2, '#ff8a1f', 3, '#9aa3ae', 0, c1, c0]);
+  map.setPaintProperty('fog', 'fill-opacity', ['match', ['get', 'k'], 2, on ? 0.3 : 0.5, 3, on ? 0.18 : 0.4, 0, Math.min(0.95, a + 0.05) * f, a * f]);
+  map.setPaintProperty('fogU', 'fill-color', c0); map.setPaintProperty('fogU', 'fill-opacity', a * f);
+  const lg = $$('#legend span i'); if (lg[1]) lg[1].style.background = c1; if (lg[2]) lg[2].style.background = c0; }
+{ const box = $('#fogColors');
+  for (const [k, v] of Object.entries(FOGC)) { const b = document.createElement('button'); b.style.background = v[0]; b.setAttribute('aria-label', v[2]); b.title = v[2]; b.dataset.v = k;
+    b.addEventListener('click', () => { S.fogColor = k; saveS(); markFog(); applyFogStyle(); }); box.appendChild(b); }
+  const markFog = () => { box.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.v === (S.fogColor || 'blue')))); $('#fogAlpha').value = S.fogAlpha ?? 45; $('#fogAlphaV').textContent = (S.fogAlpha ?? 45) + '%'; };
+  $('#fogAlpha').addEventListener('input', e => { S.fogAlpha = +e.target.value; saveS(); markFog(); applyFogStyle(); });
+  markFog(); }
+applyFogStyle();
+
+/* ---------- 設定（道・案内・プライバシー） ---------- */
+const bindChk = (id, key, after) => { const el = $(id); el.checked = S[key] !== false; el.addEventListener('change', () => { S[key] = el.checked; saveS(); if (after) after(); }); };
+bindChk('#cToll', 'avoidToll'); bindChk('#cSpdWarn', 'spdWarn'); bindChk('#cPriv', 'privacy');
+bindChk('#cSpd', 'showSpd', () => document.body.classList.toggle('showspd', S.showSpd !== false));
+document.body.classList.toggle('showspd', S.showSpd !== false);
+seg('#sFuel', String(S.fuelKm ?? 200), v => { S.fuelKm = +v; saveS(); fuelWarned = false; updOdoNote(); });
+seg('#sBreak', String(S.breakMin ?? 120), v => { S.breakMin = +v; saveS(); });
+
+/* ---------- 速度と制限速度 ---------- */
+let spdPrev = null, overN = 0, overSaidAt = 0, slowSince = 0, lastBreakAt = 0;
+function limitNow() { if (!R || free || !R.lims || !R.lims.length) return 0; let l = 0; for (const [d, v] of R.lims) { if (d <= R.prog + 5) l = v; else break; } return l; }
+function updSpeed(la, lo, speed) {
+  const now = Date.now(); let kmh = null;
+  if (speed != null && speed >= 0 && isFinite(speed)) kmh = speed * 3.6;
+  else if (spdPrev && now - spdPrev[2] > 500) kmh = hav(spdPrev[0], spdPrev[1], la, lo) / ((now - spdPrev[2]) / 1000) * 3.6;
+  spdPrev = [la, lo, now];
+  if (kmh == null || !isFinite(kmh)) return; kmh = Math.min(199, Math.max(0, kmh));
+  $('#spdV').textContent = Math.round(kmh);
+  const lim = limitNow(), li = $('#spdLim'); li.hidden = !lim; if (lim) li.textContent = lim;
+  overN = lim && kmh > lim + 5 ? overN + 1 : 0; $('#spd').classList.toggle('over', overN >= 2);
+  if (overN >= 3 && S.spdWarn !== false && now - overSaidAt > 90000) { overSaidAt = now; speak(`制限速度は${lim}キロです`); }
+  // 休憩：5分止まっていたら休憩したとみなす
+  if (lastBreakAt < startedAt) lastBreakAt = startedAt;
+  if (kmh < 3) { if (!slowSince) slowSince = now; else if (now - slowSince > 300000) lastBreakAt = now; } else slowSince = 0;
+  if (S.breakMin > 0 && now - lastBreakAt > S.breakMin * 60000) { lastBreakAt = now; const h = S.breakMin >= 60 ? `${S.breakMin / 60}時間` : `${S.breakMin}分`;
+    speak(`${h}走りました。そろそろ休憩しませんか`); toast('休憩しませんか？「給油・休憩」で近くのコンビニを探せる', 5000); }
+}
+
+/* ---------- 給油の目安（走った距離） ---------- */
+let odo = store.get('odo', { km: 0, fuelAt: 0 }), odoSaved = 0, fuelWarned = false;
+function odoAdd(m) { odo.km += m / 1000; if (odo.km - odoSaved > 0.5) { odoSaved = odo.km; store.set('odo', odo); }
+  const since = odo.km - odo.fuelAt;
+  if (S.fuelKm > 0 && since >= S.fuelKm && !fuelWarned) { fuelWarned = true; speak(`給油してから${Math.round(since)}キロ走りました。そろそろ給油しましょう`); toast('そろそろ給油：「給油・休憩」で近くのガソリンスタンドを探せる', 6000); } }
+function updOdoNote() { const since = odo.km - odo.fuelAt; $('#odoNote').textContent = `給油してから ${since.toFixed(1)}km（このアプリで走った合計 ${odo.km.toFixed(0)}km）`; }
+$('#bFueled').addEventListener('click', () => { odo.fuelAt = odo.km; store.set('odo', odo); fuelWarned = false; toast('給油距離を0にした'); });
+
+/* ---------- プライバシー：家のまわりを書き出さない ---------- */
+function privPts(pts) { if (!S.privacy || !S.home) return pts; const [hl, ho] = S.home; const out = pts.filter(p => hav(p[0], p[1], hl, ho) > 300); return out.length >= 2 ? out : pts; }
+
+/* ---------- 最近の検索 ---------- */
+function addRecent(n, lat, lon) { if (!isFinite(lat) || !isFinite(lon)) return; S.recent = [{ n: String(n).slice(0, 80), lat, lon }].concat((S.recent || []).filter(x => x.n !== n)).slice(0, 8); saveS(); }
+function showRecent() { const list = $('#seList'); list.textContent = ''; const rc = S.recent || []; if (!rc.length) return;
+  const h = document.createElement('p'); h.className = 'note'; h.textContent = '最近の検索'; list.appendChild(h);
+  for (const it of rc) { const b = document.createElement('button'); b.textContent = it.n;
+    b.addEventListener('click', () => { mSearch.classList.remove('on'); if (nav) setFollow(false); map.jumpTo({ center: [it.lon, it.lat], zoom: Math.max(map.getZoom(), 14.5) }); toast(it.n, 1500); }); list.appendChild(b); }
+  const c = document.createElement('button'); c.className = 'sm'; c.textContent = '履歴を消す'; c.addEventListener('click', () => { S.recent = []; saveS(); list.textContent = ''; }); list.appendChild(c); }
+
+/* ---------- 指で範囲を描く（自由に囲む／円で囲む） ---------- */
+const drawEl = $('#draw'), cv = $('#drawC'), cx = cv.getContext('2d');
+let drawMode = 'free', drawPts = [], drawing = false, circleC = null;
+seg('#sDrawMode', drawMode, v => { drawMode = v; $('#drawMsg').textContent = v === 'circle' ? '真ん中から外へ指をすべらせて円を描く' : '塗りたい所を指でぐるっと囲む'; clearDraw(); });
+function clearDraw() { const r = window.devicePixelRatio || 1; cv.width = innerWidth * r; cv.height = innerHeight * r; cx.setTransform(r, 0, 0, r, 0, 0); cx.clearRect(0, 0, innerWidth, innerHeight); drawPts = []; circleC = null; }
+function paintDraw() { cx.clearRect(0, 0, innerWidth, innerHeight); cx.lineWidth = 4; cx.strokeStyle = '#ff8a1f'; cx.fillStyle = 'rgba(255,138,31,.18)'; cx.setLineDash([]);
+  if (drawMode === 'circle' && circleC && drawPts.length) { const p = drawPts[drawPts.length - 1], r = Math.hypot(p[0] - circleC[0], p[1] - circleC[1]); cx.beginPath(); cx.arc(circleC[0], circleC[1], r, 0, Math.PI * 2); cx.fill(); cx.stroke(); return; }
+  if (drawPts.length < 2) return; cx.beginPath(); cx.moveTo(drawPts[0][0], drawPts[0][1]); for (const p of drawPts) cx.lineTo(p[0], p[1]); if (!drawing) cx.closePath(); cx.fill(); cx.stroke(); }
+$('#bDraw').addEventListener('click', () => { if (nav) { toast('ナビ中は描けない'); return; } if (curTab !== 'plan') setTab('plan'); drawEl.classList.add('on'); clearDraw(); toast(drawMode === 'circle' ? '真ん中から外へ指をすべらせる' : '指でぐるっと囲む', 2500); });
+$('#bDrawCancel').addEventListener('click', () => { drawEl.classList.remove('on'); clearDraw(); });
+cv.addEventListener('pointerdown', e => { e.preventDefault(); cv.setPointerCapture(e.pointerId); drawing = true; drawPts = [[e.clientX, e.clientY]]; circleC = [e.clientX, e.clientY]; paintDraw(); });
+cv.addEventListener('pointermove', e => { if (!drawing) return; const l = drawPts[drawPts.length - 1]; if (Math.hypot(e.clientX - l[0], e.clientY - l[1]) < 5) return; drawPts.push([e.clientX, e.clientY]); paintDraw(); });
+cv.addEventListener('pointerup', () => { if (!drawing) return; drawing = false; paintDraw(); finishDraw(); });
+cv.addEventListener('pointercancel', () => { drawing = false; clearDraw(); });
+function polyKm2(pts) { const lat0 = pts[0][0] * RAD, kx = 111.32 * Math.cos(lat0), ky = 110.57; let a = 0;
+  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) a += (pts[j][1] * kx) * (pts[i][0] * ky) - (pts[i][1] * kx) * (pts[j][0] * ky); return Math.abs(a / 2); }
+function finishDraw() {
+  const r = $('#map').getBoundingClientRect(); let ll = [];
+  if (drawMode === 'circle') { if (!circleC || drawPts.length < 2) { toast('もう少し大きく、指をすべらせて'); clearDraw(); return; }
+    const p = drawPts[drawPts.length - 1], c = map.unproject([circleC[0] - r.left, circleC[1] - r.top]), e = map.unproject([p[0] - r.left, p[1] - r.top]);
+    const rad = hav(c.lat, c.lng, e.lat, e.lng); if (rad < 120) { toast('円が小さすぎる。もう少し大きく'); clearDraw(); return; }
+    for (let k = 0; k < 48; k++) { const t = k / 48 * 2 * Math.PI; ll.push([c.lat + rad * Math.cos(t) / 111320, c.lng + rad * Math.sin(t) / (111320 * Math.cos(c.lat * RAD))]); } }
+  else { if (drawPts.length < 8) { toast('指でぐるっと囲んで'); clearDraw(); return; }
+    ll = drawPts.map(p => { const q = map.unproject([p[0] - r.left, p[1] - r.top]); return [+q.lat.toFixed(6), +q.lng.toFixed(6)]; }); }
+  const km2 = polyKm2(ll);
+  if (km2 < 0.05) { toast('範囲が小さすぎる'); clearDraw(); return; }
+  if (km2 > 55) { toast('範囲が広すぎる（半径4kmくらいまで）。小さく囲み直して', 4000); clearDraw(); return; }
+  S.area = { pts: ll, km2 }; saveS(); drawEl.classList.remove('on'); clearDraw(); drawArea();
+  const lats = ll.map(p => p[0]), lons = ll.map(p => p[1]);
+  map.fitBounds([[Math.min(...lons), Math.min(...lats)], [Math.max(...lons), Math.max(...lats)]], { padding: { top: 60, bottom: ($('#sheet').offsetHeight || 300) + 20, left: 30, right: 70 }, duration: 500 });
+}
+function drawArea() {
+  document.body.classList.toggle('hasarea', !!S.area); updEst();
+  if (ready) { if (!map.getSource('area')) { map.addSource('area', { type: 'geojson', data: empty() });
+      map.addLayer({ id: 'area-fill', type: 'fill', source: 'area', paint: { 'fill-color': '#ff8a1f', 'fill-opacity': 0.1 } });
+      map.addLayer({ id: 'area-line', type: 'line', source: 'area', paint: { 'line-color': '#ff8a1f', 'line-width': 3, 'line-dasharray': [2, 1.2] } }); }
+    map.getSource('area').setData(S.area ? { type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: [S.area.pts.map(p => [p[1], p[0]]).concat([[S.area.pts[0][1], S.area.pts[0][0]]])] } } : empty()); }
+  if (!S.area) return;
+  let n = 0; try { for (const c of h3.polygonToCells(S.area.pts, 10)) if (!painted.has(c) && (S.unknownIsFog || fogKnown.has(c))) n++; } catch (e) {}
+  $('#areaTxt').textContent = `描いた範囲 約${S.area.km2.toFixed(1)}km²・未開拓 約${n.toLocaleString()}マス（中を全部回るルートを作る）`; }
+$('#bAreaClear').addEventListener('click', () => { S.area = null; saveS(); drawArea(); });
+window.addEventListener('resize', () => { if (drawEl.classList.contains('on')) { clearDraw(); } });
 setTab('map');
-window.__bn = { setTab, goBack, get tab() { return curTab; }, roadAlign, edgeAlign, autoAlign, priorFix, onFix: (...a) => onFix(...a), get R() { return R; }, doPlan, startNav, stopNav, painted, map, IMP, snap, classifyCells, cellGeom, cellsInView, applyStatus, setCenter: (lat, lon, z) => map.jumpTo({ center: [lon, lat], zoom: z || 14 }) };
+window.__bn = { drawArea, applyFogStyle, get S() { return S; }, setTab, goBack, get tab() { return curTab; }, roadAlign, edgeAlign, autoAlign, priorFix, onFix: (...a) => onFix(...a), get R() { return R; }, doPlan, startNav, stopNav, painted, map, IMP, snap, classifyCells, cellGeom, cellsInView, applyStatus, setCenter: (lat, lon, z) => map.jumpTo({ center: [lon, lat], zoom: z || 14 }) };
 }
