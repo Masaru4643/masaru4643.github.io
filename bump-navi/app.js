@@ -115,9 +115,11 @@ map.on('move', () => { if (mode === 'vPlan') updEst(); });
 
 /* ---------- 画面の状態 ---------- */
 let mode = 'vPlan';
+let curTab = 'map', prevTab = 'map';
 function view(id) { mode = id; document.body.dataset.view = id; $$('.view').forEach(v => v.classList.toggle('on', v.id === id));
   document.body.classList.toggle('plan', id === 'vPlan'); document.body.classList.toggle('result', id === 'vResult'); document.body.classList.toggle('nav', id === 'vNav');
-  if (ready) { const s = map.getSource('est'); if (s && id !== 'vPlan') s.setData(empty()); } if (id === 'vPlan') { updEst(); showResume(); } }
+  if (ready) { const s = map.getSource('est'); if (s && id !== 'vPlan') s.setData(empty()); } if (id === 'vPlan') { updEst(); showResume(); }
+  if (id !== 'vPlan' && typeof setTab === 'function' && curTab !== 'plan') setTab('plan'); }
 function seg(id, val, cb) { const el = $(id); const set = v => el.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.v === String(v))));
   set(val); el.addEventListener('click', ev => { const b = ev.target.closest('button'); if (!b) return; set(b.dataset.v); cb(b.dataset.v); }); return set; }
 const toastEl = $('#toast'); let toastT = 0;
@@ -157,7 +159,7 @@ function styleArgs() { const p = PRESET[S.style]; const o = { style: S.style };
   if ((S.narrow ?? p.narrow) === 'avoid' && S.narrow != null) o.narrow = 'avoid'; return o; }
 // 十字まわりの目安（範囲・マス数・開拓率）
 let estT = 0;
-function updEst() { cancelAnimationFrame(estT); estT = requestAnimationFrame(() => {
+function updEst() { cancelAnimationFrame(estT); if (curTab !== 'plan') { const s0 = ready && map.getSource('est'); if (s0) s0.setData(empty()); return; } estT = requestAnimationFrame(() => {
   if (!ready || mode !== 'vPlan') return; const src = map.getSource('est'); if (!src) return;
   const c = map.getCenter(), ctr = [c.lat, c.lng];
   const st = S.start === 'home' ? S.home : S.lastPos, gl = goalPoint(st);
@@ -498,7 +500,7 @@ const closeCard = () => { $('#card').classList.remove('on'); if (cardKind === 'p
 $('#cClose').addEventListener('click', closeCard);
 $('#card').addEventListener('click', e => { if (e.target.id === 'card') closeCard(); });
 const itemId = it => it.id || ('s' + it.lat.toFixed(5) + it.lon.toFixed(5));
-$('#cCenter').addEventListener('click', () => { const it = cardItem; closeCard(); if (nav) return; if (mode !== 'vPlan') { $('#bBack').click(); } map.flyTo({ center: [it.lon, it.lat], zoom: Math.max(map.getZoom(), 14) }); });
+$('#cCenter').addEventListener('click', () => { setTab('plan'); const it = cardItem; closeCard(); if (nav) return; if (mode !== 'vPlan') { $('#bBack').click(); } map.flyTo({ center: [it.lon, it.lat], zoom: Math.max(map.getZoom(), 14) }); });
 $('#cVia').addEventListener('click', () => { const it = cardItem, id = itemId(it); const i = S.via.findIndex(v => v.id === id);
   if (i >= 0) S.via.splice(i, 1); else { if (S.via.length >= 3) { toast('経由地は3つまで'); return; } S.via.push({ id, lat: it.lat, lon: it.lon, name: $('#cName').value || it.name || 'スポット' }); }
   saveS(); closeCard(); drawPins(); toast(i >= 0 ? '経由地から外した' : '経由地にした（次のルートで通る）'); });
@@ -610,10 +612,10 @@ function openSet() {
   if (log.length) { const sum = document.createElement('div'); const a = document.createElement('b'), b = document.createElement('b'); a.textContent = '合計（試走を除く）'; b.textContent = `${tot[0].toFixed(1)}km・${tot[1]}マス`; sum.append(a, b); L.appendChild(sum); }
   for (const r of log.slice(0, 12)) { const row = document.createElement('div'); const a = document.createElement('span'), b = document.createElement('span');
     a.textContent = r.d + (r.sim ? '（試走）' : ''); b.textContent = `${r.km}km・${r.cells}マス・${r.min}分`; row.append(a, b); L.appendChild(row); }
-  renderPinList(); renderSnaps(); mSet.classList.add('on');
+  renderPinList(); renderSnaps(); mSet.classList.add('on', 'astab'); if (curTab !== 'menu') { prevTab = curTab; curTab = 'menu'; markTabs(); }
 }
-const closeSet = () => { mSet.classList.remove('on'); dataNote(); updEst(); };
-$('#bSet').addEventListener('click', openSet);
+const closeSet = () => { mSet.classList.remove('on'); mSet.classList.remove('astab'); dataNote(); if (curTab === 'menu') setTab(prevTab === 'menu' ? 'map' : prevTab); else updEst(); };
+$('#bSet').addEventListener('click', () => setTab('menu'));
 $('#bClose').addEventListener('click', closeSet);
 mSet.addEventListener('click', e => { if (e.target === mSet) closeSet(); });
 $('#bGuide').addEventListener('click', () => { mSet.classList.remove('on'); mGuide.classList.add('on'); });
@@ -1148,13 +1150,130 @@ const backBtn = $('#bTopBack');
 const MODALS = [['mGuide', () => $('#bGuideOk').click()], ['card', () => closeCard()], ['mRest', () => $('#mRest').classList.remove('on')], ['mSpots', () => $('#mSpots').classList.remove('on')], ['mSearch', () => mSearch.classList.remove('on')], ['mSet', () => closeSet()]];
 let impBackArm = 0;
 function backTarget() {
-  for (const [id, fn] of MODALS) if ($('#' + id).classList.contains('on')) return fn;
   if (editing) return () => $('#bEditEnd').click();
   if (document.body.classList.contains('imp')) return () => { if (Date.now() - impBackArm < 3000) { impBackArm = 0; $('#impQuit').click(); } else { impBackArm = Date.now(); toast('もう一回押すと取り込みをやめる', 2500); } };
-  if (mode === 'vResult') return () => $('#bBack').click();
-  if (mode === 'vBusy') return () => $('#bCancel').click();
+  if (curTab === 'plan' && mode === 'vResult') return () => $('#bBack').click();
+  if (curTab === 'plan' && mode === 'vBusy') return () => $('#bCancel').click();
   return null; }
 setInterval(() => { const on = !!backTarget(); if (backBtn.classList.contains('on') !== on) { backBtn.classList.toggle('on', on); document.body.classList.toggle('hasback', on); } }, 250);
 backBtn.addEventListener('click', () => { const f = backTarget(); if (f) f(); });
-window.__bn = { roadAlign, edgeAlign, autoAlign, priorFix, onFix: (...a) => onFix(...a), get R() { return R; }, doPlan, startNav, stopNav, painted, map, IMP, snap, classifyCells, cellGeom, cellsInView, applyStatus, setCenter: (lat, lon, z) => map.jumpTo({ center: [lon, lat], zoom: z || 14 }) };
+
+/* ---------- v3.5 下のタブ・全画面ページ ---------- */
+function markTabs() { document.body.dataset.tab = curTab; $$('#tabs button').forEach(b => { if (b.dataset.tab === curTab) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
+  $('#planDot').classList.toggle('on', !!store.get('active', null) && curTab !== 'plan'); }
+function setTab(t) {
+  if (nav && t !== 'plan') { toast('ナビ中は「終了」を長押ししてから'); return; }
+  if (t !== curTab) prevTab = curTab;
+  curTab = t;
+  // 前のページを閉じる
+  if (t !== 'menu' && mSet.classList.contains('on')) { mSet.classList.remove('on'); mSet.classList.remove('astab'); dataNote(); }
+  $('#pStats').classList.toggle('on', t === 'stats');
+  markTabs();
+  if (t === 'menu' && !mSet.classList.contains('on')) openSet();
+  if (t === 'stats') openStats();
+  if (t === 'plan' && mode === 'vPlan') { updEst(); showResume(); }
+  if (t !== 'plan') updEst();
+}
+$$('#tabs button').forEach(b => b.addEventListener('click', () => { if (b.dataset.tab === curTab && curTab !== 'map') { setTab('map'); return; } setTab(b.dataset.tab); }));
+// メニューを他の操作で閉じたら地図へ
+new MutationObserver(() => { if (!mSet.classList.contains('on') && curTab === 'menu') { curTab = 'map'; markTabs(); updEst(); } }).observe(mSet, { attributes: true, attributeFilter: ['class'] });
+
+// ポップアップを全画面ページにして、左上に必ず戻るボタンを付ける
+const PAGES = { mSet: () => closeSet(), mSearch: () => mSearch.classList.remove('on'), mSpots: () => $('#mSpots').classList.remove('on'), card: () => closeCard(), mRest: () => $('#mRest').classList.remove('on'), mGuide: () => { const back = guideFromMenu; guideFromMenu = false; $('#bGuideOk').click(); if (back) setTab('menu'); } };
+let guideFromMenu = false; $('#bGuide').addEventListener('click', () => { guideFromMenu = true; });
+for (const [id, fn] of Object.entries(PAGES)) {
+  const m = $('#' + id), box = m.querySelector('.mbox'); if (!box || box.querySelector('.phead')) continue;
+  const head = document.createElement('div'); head.className = 'phead';
+  const bk = document.createElement('button'); bk.className = 'pback'; bk.setAttribute('aria-label', '戻る');
+  bk.innerHTML = '<svg viewBox="0 0 24 24"><path d="M15 4l-8 8 8 8"/></svg>'; bk.addEventListener('click', e => { e.preventDefault(); fn(); });
+  const h2 = box.querySelector('h2') || Object.assign(document.createElement('h2'), { textContent: id === 'card' ? 'スポット' : '' });
+  head.append(bk, h2);
+  const body = document.createElement('div'); body.className = 'pbody';
+  while (box.firstChild) body.appendChild(box.firstChild);
+  box.append(head, body);
+  m.addEventListener('click', e => { if (e.target === m) fn(); });
+}
+$('#pStats .pback').addEventListener('click', () => setTab('map'));
+// iPhoneの左端から右へスワイプしても戻れるように
+let edgeX = null, edgeY = 0;
+document.addEventListener('touchstart', e => { const t = e.touches[0]; edgeX = t.clientX < 24 ? t.clientX : null; edgeY = t.clientY; }, { passive: true });
+document.addEventListener('touchend', e => { if (edgeX == null) return; const t = e.changedTouches[0]; if (t.clientX - edgeX > 80 && Math.abs(t.clientY - edgeY) < 60) goBack(); edgeX = null; }, { passive: true });
+function goBack() {
+  for (const id of ['mGuide', 'card', 'mRest', 'mSpots', 'mSearch']) if ($('#' + id).classList.contains('on')) { PAGES[id](); return true; }
+  if (curTab === 'menu' || curTab === 'stats') { setTab('map'); return true; }
+  const f = backTarget(); if (f) { f(); return true; } return false; }
+document.addEventListener('keydown', e => { if (e.key === 'Escape') goBack(); });
+
+/* ---------- 地図を触っている間はボタンを消して、手を止めると戻す ---------- */
+let busyT = 0;
+map.on('movestart', e => { if (!e.originalEvent || nav) return; clearTimeout(busyT); document.body.classList.add('mapbusy'); });
+map.on('moveend', () => { clearTimeout(busyT); busyT = setTimeout(() => document.body.classList.remove('mapbusy'), 1200); });
+
+/* ---------- 制覇率 ---------- */
+let MUNI = null, muniLoading = null;
+function loadMuni() { if (MUNI) return Promise.resolve(MUNI); if (muniLoading) return muniLoading;
+  muniLoading = fetch('muni.json?v=1').then(r => { if (!r.ok) throw new Error('境界データが読めない'); return r.json(); }).then(d => { MUNI = d.m; return MUNI; }); return muniLoading; }
+function inRing(x, y, r) { let c = false; for (let i = 0, j = r.length - 1; i < r.length; j = i++) { const [xi, yi] = r[i], [xj, yj] = r[j]; if ((yi > y) !== (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi) c = !c; } return c; }
+function inMuni(m, x, y) { const b = m.b; if (x < b[0] || x > b[2] || y < b[1] || y > b[3]) return false;
+  for (const poly of m.g) { if (inRing(x, y, poly[0])) { let hole = false; for (let k = 1; k < poly.length; k++) if (inRing(x, y, poly[k])) { hole = true; break; } if (!hole) return true; } } return false; }
+const muniOf = new Map();
+function findMuni(lat, lon) { for (const m of MUNI) if (inMuni(m, lon, lat)) return m; return null; }
+function countMuni() {
+  const cnt = new Map();
+  for (const c of painted) { let code = muniOf.get(c);
+    if (code === undefined) { const [la, lo] = h3.cellToLatLng(c); const m = findMuni(la, lo); code = m ? m.c : null; muniOf.set(c, code); }
+    if (code) cnt.set(code, (cnt.get(code) || 0) + 1); }
+  return cnt; }
+const pctTxt = v => v >= 10 ? v.toFixed(1) + '%' : v >= 1 ? v.toFixed(2) + '%' : v > 0 ? v.toFixed(3) + '%' : '0%';
+let stPref = 'all', stSort = 'pct', stOpen = new Set();
+seg('#sPref', stPref, v => { stPref = v; renderStats(); });
+seg('#sSort', stSort, v => { stSort = v; renderStats(); });
+async function openStats() {
+  try { await loadMuni(); } catch (e) { $('#stList').innerHTML = ''; const p = document.createElement('p'); p.textContent = e.message + '（電波のある所でもう一度開いて）'; $('#stList').appendChild(p); return; }
+  renderStats(); }
+function renderStats() {
+  if (!MUNI) return; const cnt = countMuni();
+  // 地図の中心の市区町村
+  const c = map.getCenter(), cm = findMuni(c.lat, c.lng), box = $('#stCenter'); box.innerHTML = '';
+  if (cm) { const n = cnt.get(cm.c) || 0; const a = document.createElement('div'); a.innerHTML = '地図の中心：<b></b><span class="pc"></span><span class="sub"></span>';
+    a.querySelector('b').textContent = cm.n; a.querySelector('.pc').textContent = pctTxt(n / cm.t * 100); a.querySelector('.sub').textContent = `塗ったマス ${n.toLocaleString()}／全部 ${cm.t.toLocaleString()}`; box.appendChild(a); }
+  else box.textContent = '地図の中心は京都・大阪・兵庫・奈良の外';
+  // 府県ごと
+  const pf = new Map(); for (const m of MUNI) { const v = pf.get(m.p) || [0, 0]; v[0] += cnt.get(m.c) || 0; v[1] += m.t; pf.set(m.p, v); }
+  const pe = $('#stPref'); pe.innerHTML = '';
+  for (const [p, v] of pf) { const d = document.createElement('div'); d.innerHTML = '<span></span><b></b>'; d.firstChild.textContent = p; d.lastChild.textContent = pctTxt(v[0] / v[1] * 100); pe.appendChild(d); }
+  // 政令市は区をまとめる
+  const groups = new Map();
+  for (const m of MUNI) { if (stPref !== 'all' && m.p !== stPref) continue;
+    const isWard = /市.+区$/.test(m.n); const key = isWard ? m.p + m.n.slice(0, m.n.indexOf('市') + 1) : m.p + m.n;
+    const g = groups.get(key) || { name: isWard ? m.n.slice(0, m.n.indexOf('市') + 1) : m.n, p: m.p, n: 0, t: 0, wards: [], b: null, codes: [] };
+    const n = cnt.get(m.c) || 0; g.n += n; g.t += m.t; g.codes.push(m.c);
+    g.b = g.b ? [Math.min(g.b[0], m.b[0]), Math.min(g.b[1], m.b[1]), Math.max(g.b[2], m.b[2]), Math.max(g.b[3], m.b[3])] : m.b.slice();
+    if (isWard) g.wards.push({ name: m.n.slice(m.n.indexOf('市') + 1), n, t: m.t, b: m.b, codes: [m.c] }); groups.set(key, g); }
+  const arr = [...groups.values()];
+  const sorter = stSort === 'name' ? (a, b) => a.name.localeCompare(b.name, 'ja') : stSort === 'low' ? (a, b) => a.n / a.t - b.n / b.t : (a, b) => b.n / b.t - a.n / a.t;
+  arr.sort(sorter);
+  const L = $('#stList'); L.innerHTML = '';
+  const row = (g, ward, key) => { const b = document.createElement('button'); b.className = 'r' + (ward ? ' ward' : '');
+    const pv = g.n / g.t * 100;
+    b.innerHTML = '<span class="nm"></span><span class="pv"></span><span class="bar"><i></i></span><span class="sub"></span>';
+    b.querySelector('.nm').textContent = g.name; if (!ward && stPref === 'all') { const sm = document.createElement('small'); sm.textContent = g.p; b.querySelector('.nm').appendChild(sm); }
+    b.querySelector('.pv').textContent = pctTxt(pv); b.querySelector('.bar i').style.width = Math.min(100, Math.max(pv > 0 ? 1.5 : 0, pv)) + '%';
+    b.querySelector('.sub').textContent = `塗ったマス ${g.n.toLocaleString()}／${g.t.toLocaleString()}` + (g.wards && g.wards.length ? (stOpen.has(key) ? '　▲ 区をたたむ' : '　▼ 区ごとに見る') : '　地図で見る ›');
+    b.addEventListener('click', () => { if (g.wards && g.wards.length && !ward) { if (stOpen.has(key)) stOpen.delete(key); else stOpen.add(key); renderStats(); return; } showMuni(g); });
+    L.appendChild(b); };
+  for (const g of arr) { const key = g.p + g.name; row(g, false, key);
+    if (g.wards.length && stOpen.has(key)) { const all = document.createElement('button'); all.className = 'r ward'; all.innerHTML = '<span class="nm"></span><span class="pv">›</span>'; all.querySelector('.nm').textContent = g.name + '全体を地図で見る'; all.addEventListener('click', () => showMuni(g)); L.appendChild(all);
+      [...g.wards].sort(sorter).forEach(w => row(w, true)); } }
+  if (!arr.length) L.textContent = 'なし'; }
+function showMuni(g) {
+  setTab('map');
+  const feats = MUNI.filter(m => g.codes.includes(m.c)).map(m => ({ type: 'Feature', properties: {}, geometry: { type: 'MultiPolygon', coordinates: m.g } }));
+  if (ready) { if (!map.getSource('muni')) { map.addSource('muni', { type: 'geojson', data: empty() }); map.addLayer({ id: 'muni', type: 'line', source: 'muni', paint: { 'line-color': '#ffb36b', 'line-width': 3, 'line-dasharray': [2, 1.5] } }); }
+    map.getSource('muni').setData({ type: 'FeatureCollection', features: feats }); }
+  map.fitBounds([[g.b[0], g.b[1]], [g.b[2], g.b[3]]], { padding: { top: 70, bottom: 90, left: 30, right: 80 }, duration: 600 });
+  toast(`${g.name}：${pctTxt(g.n / g.t * 100)}`, 2500); }
+
+setTab('map');
+window.__bn = { setTab, goBack, get tab() { return curTab; }, roadAlign, edgeAlign, autoAlign, priorFix, onFix: (...a) => onFix(...a), get R() { return R; }, doPlan, startNav, stopNav, painted, map, IMP, snap, classifyCells, cellGeom, cellsInView, applyStatus, setCenter: (lat, lon, z) => map.jumpTo({ center: [lon, lat], zoom: z || 14 }) };
 }
