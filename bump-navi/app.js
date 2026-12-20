@@ -226,15 +226,22 @@ $('#bFog').addEventListener('click', () => { fogOn = !fogOn; $('#bFog').setAttri
 let worker = null, reqId = 0; const pending = new Map();
 function getWorker() {
   if (worker) return worker;
-  worker = new Worker('worker.js?v=3.7.3');
+  worker = new Worker('worker.js?v=3.8.0');
   worker.onmessage = ev => { const m = ev.data;
     if (m.type === 'progress') { $('#busyMsg').textContent = m.msg; if (m.pct != null) $('#prog i').style.width = m.pct + '%'; return; }
     const p = pending.get(m.id); if (!p) return; pending.delete(m.id);
     m.type === 'error' ? p.rej(new Error(m.message)) : p.res(m.result); };
-  worker.onerror = e => { for (const p of pending.values()) p.rej(new Error('計算エンジンでエラー：' + (e.message || ''))); pending.clear(); };
+  worker.onerror = e => { for (const p of pending.values()) p.rej(new Error('計算エンジンでエラー：' + (e.message || ''))); pending.clear(); logErr('worker: ' + (e.message || ''));
+    // 計算エンジンが壊れたら作り直す（次の計算で新しく起動）
+    try { worker.terminate(); } catch (x) {} worker = null; };
   return worker;
 }
-const call = (type, payload) => new Promise((res, rej) => { const id = ++reqId; pending.set(id, { res, rej }); if (window.__bnEndpoints && payload && !payload.endpoints) payload.endpoints = window.__bnEndpoints; getWorker().postMessage({ id, type, payload }); });
+const CALL_MS = { plan: 300000, prefetch: 600000, roads: 120000, pois: 90000 };
+const call = (type, payload) => new Promise((res, rej) => { const id = ++reqId;
+  // いつまでも「計算中」にならないよう、時間切れを決めておく
+  const tm = setTimeout(() => { if (!pending.has(id)) return; pending.delete(id); rej(new Error('時間がかかりすぎたので止めた（電波が弱いかサーバーが混んでいる）。もう一度押すと続きから速く計算できる')); }, CALL_MS[type] || 60000);
+  pending.set(id, { res: v => { clearTimeout(tm); res(v); }, rej: e => { clearTimeout(tm); rej(e); } });
+  if (window.__bnEndpoints && payload && !payload.endpoints) payload.endpoints = window.__bnEndpoints; getWorker().postMessage({ id, type, payload }); });
 
 /* ---------- ルート計画 ---------- */
 let R = null, planArgs = null, lastResult = null;
@@ -243,7 +250,8 @@ async function doPlan(args) {
   view('vBusy'); showErr(''); $('#prog i').style.width = '2%'; $('#busyMsg').textContent = '準備中';
   try {
     const r = await call('plan', Object.assign({ rPaint: S.rPaint }, args));
-    planArgs = args; lastResult = r; setRoute(r);
+    planArgs = args; lastResult = r; setRoute(r); if (r.note) toast(r.note, 6000);
+    if (S.autoOffline !== false) setTimeout(() => saveRouteTiles(true), 1500);
     targets = new Set(r.targets); unreach = new Set(r.unreach || []); refreshFog();
     showResult(r); view('vResult'); saveActive();
     const xs = r.pts.map(p => p[1]), ys = r.pts.map(p => p[0]);
@@ -326,11 +334,13 @@ function arrowSvg(type) {
 }
 let nav = false, free = false, follow = true, watchId = null, simT = null, wake = null, offCount = 0, rerouting = false, lastReroute = 0;
 let todayPaint = 0, lastDoneUpd = 0, startedAt = 0, rodeM = 0, lastFix = null, eco = false, track = [], lastSave = 0, targetsTotal = 0;
+let trip = { maxK: 0, movMs: 0, lastT: 0, fast: 0 }, lastFixT = 0, gpsSaid = false, gpsLostOn = false, navKind = '';
 function setFollow(v) { follow = v; document.body.classList.toggle('free-look', nav && !v); }
 $('#bFollow').addEventListener('click', () => setFollow(true));
 async function startNav(kind) {
   free = kind === 'free'; if (!free && !R) return;
   nav = true; setFollow(true); todayPaint = 0; offCount = 0; rodeM = 0; lastFix = null; startedAt = Date.now(); track = []; targetsTotal = targets.size;
+  tripReset(); lastFixT = Date.now(); gpsSaid = false; askPersist(); navKind = kind;
   view('vNav'); navLook(); $('#nPaint').textContent = '0';
   $('#nLeftL').textContent = free ? '走った km' : '残り km'; $('#nTargetL').textContent = free ? '経過' : '目標の残り';
   $('#bReplan').style.display = free ? 'none' : ''; $('#bRest').style.display = free ? 'none' : '';
@@ -348,7 +358,7 @@ function stopNav(msg, arrived) {
   if (!nav) return;
   const mins = Math.round((Date.now() - startedAt) / 60000), wasSim = simT != null;
   if (rodeM > 200 || todayPaint > 0) { const log = store.get('log', []); const d = new Date();
-    log.unshift({ d: `${d.getMonth()+1}/${d.getDate()} ${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}`, km: +(rodeM / 1000).toFixed(1), cells: todayPaint, min: mins, sim: wasSim });
+    log.unshift({ d: `${d.getMonth()+1}/${d.getDate()} ${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}`, km: +(rodeM / 1000).toFixed(1), cells: todayPaint, min: mins, sim: wasSim, mov: Math.round(trip.movMs / 60000), avg: tripAvg(), max: Math.round(trip.maxK) });
     store.set('log', log.slice(0, 40));
     if (!wasSim && track.length > 10) { const tr = store.get('tracks', []); tr.unshift({ t: Date.now(), p: track.slice(0, 6000) }); while (!store.set('tracks', tr.slice(0, 8)) && tr.length > 1) tr.pop(); } }
   nav = false; eco = false; $('#eco').classList.remove('on'); setFollow(true); if (watchId != null) navigator.geolocation.clearWatch(watchId); watchId = null; clearInterval(simT); simT = null;
@@ -356,7 +366,8 @@ function stopNav(msg, arrived) {
   store.set('painted', [...painted]); unionDirty = true; mirrorSave(); saveFog();
   if (arrived) store.set('active', null); else saveActive();
   map.easeTo({ pitch: 0, bearing: 0 }); view(R && !free ? 'vResult' : 'vPlan'); navLook(); dataNote();
-  if (msg) toast(msg, 4000);
+  gpsLost(false);
+  if (rodeM > 200 || todayPaint > 0) showTrip(mins, wasSim); else if (msg) toast(msg, 4000);
 }
 document.addEventListener('visibilitychange', async () => { if (document.visibilityState === 'hidden') { if (nav) saveActive(); store.set('painted', [...painted]); unionDirty = true; mirrorSave(); }
   if (nav && document.visibilityState === 'visible' && navigator.wakeLock) { try { wake = await navigator.wakeLock.request('screen'); } catch (e) {} } });
@@ -393,6 +404,7 @@ function paintAt(la, lo, acc) {
 }
 function onFix(la, lo, acc, heading, speed) {
   if (!nav) return;
+  lastFixT = Date.now(); if (gpsLostOn) gpsLost(false);
   if (lastFix && (acc == null || acc <= 40)) { const dd = hav(lastFix[0], lastFix[1], la, lo); if (dd < 300) { rodeM += dd; odoAdd(dd); } }
   updSpeed(la, lo, speed, acc);
   if ((acc == null || acc <= 30) && (!track.length || hav(track[track.length-1][0], track[track.length-1][1], la, lo) > 8)) track.push([+la.toFixed(6), +lo.toFixed(6)]);
@@ -645,7 +657,7 @@ function openSet() {
   const tot = log.filter(r => !r.sim).reduce((a, r) => [a[0] + r.km, a[1] + r.cells], [0, 0]);
   if (log.length) { const sum = document.createElement('div'); const a = document.createElement('b'), b = document.createElement('b'); a.textContent = '合計（試走を除く）'; b.textContent = `${tot[0].toFixed(1)}km・${tot[1]}マス`; sum.append(a, b); L.appendChild(sum); }
   for (const r of log.slice(0, 12)) { const row = document.createElement('div'); const a = document.createElement('span'), b = document.createElement('span');
-    a.textContent = r.d + (r.sim ? '（試走）' : ''); b.textContent = `${r.km}km・${r.cells}マス・${r.min}分`; row.append(a, b); L.appendChild(row); }
+    a.textContent = r.d + (r.sim ? '（試走）' : ''); b.textContent = `${r.km}km・${r.cells}マス・${r.min}分` + (r.avg != null ? `・平均${r.avg}・最高${r.max}km/h` : ''); row.append(a, b); L.appendChild(row); }
   renderPinList(); renderSnaps(); updOdoNote(); mSet.classList.add('on', 'astab'); if (curTab !== 'menu') { prevTab = curTab; curTab = 'menu'; markTabs(); }
 }
 const closeSet = () => { mSet.classList.remove('on'); mSet.classList.remove('astab'); dataNote(); if (curTab === 'menu') setTab(prevTab === 'menu' ? 'map' : prevTab); else updEst(); };
@@ -1135,9 +1147,11 @@ function showUnion(on) {
 /* ---------- データ保護：端末内の別の場所にも保存＋自動バックアップ ---------- */
 const IDB = { db: null };
 function idb() { if (IDB.db) return Promise.resolve(IDB.db);
-  return new Promise((res, rej) => { const r = indexedDB.open('bumpnav', 1);
-    r.onupgradeneeded = () => { r.result.createObjectStore('kv'); };
-    r.onsuccess = () => { IDB.db = r.result; res(IDB.db); }; r.onerror = () => rej(r.error); }); }
+  // 版2：前の版で保存場所（kv）が作られていない端末があったので、無ければ作る
+  return new Promise((res, rej) => { const r = indexedDB.open('bumpnav', 2);
+    r.onupgradeneeded = () => { if (!r.result.objectStoreNames.contains('kv')) r.result.createObjectStore('kv'); };
+    r.onsuccess = () => { IDB.db = r.result; IDB.db.onversionchange = () => { try { IDB.db.close(); } catch (e) {} IDB.db = null; }; res(IDB.db); };
+    r.onerror = () => rej(r.error); r.onblocked = () => logErr('idb blocked'); }); }
 async function idbGet(k) { const db = await idb(); return new Promise(res => { const q = db.transaction('kv').objectStore('kv').get(k); q.onsuccess = () => res(q.result); q.onerror = () => res(undefined); }); }
 async function idbSet(k, v) { const db = await idb(); return new Promise(res => { const t = db.transaction('kv', 'readwrite'); t.objectStore('kv').put(v, k); t.oncomplete = () => res(true); t.onerror = () => res(false); }); }
 let mirrorT = 0;
@@ -1429,6 +1443,7 @@ function updSpeed(la, lo, speed, acc) {
   spdBuf.push(kmh); if (spdBuf.length > 3) spdBuf.shift(); const med = spdBuf.slice().sort((a, b) => a - b)[spdBuf.length >> 1];
   const shown = updSpeed.v == null ? med : updSpeed.v * 0.35 + med * 0.65; updSpeed.v = shown < 1.5 ? 0 : shown; kmh = updSpeed.v;
   $('#spdV').textContent = Math.round(kmh);
+  tripTick(kmh, acc, now);
   const motor = !planArgs || !planArgs.mode || planArgs.mode === 'moto' || planArgs.mode === 'car';
   const lim = motor ? limitNow() : 0, li = $('#spdLim'); li.hidden = !lim; if (lim) li.textContent = lim;
   overN = lim && kmh > lim + 5 ? overN + 1 : 0; $('#spd').classList.toggle('over', overN >= 2);
@@ -1566,4 +1581,105 @@ new MutationObserver(updMapB).observe(document.body, { attributes: true, attribu
 document.body.dataset.am = S.areaMode; setAMUI(S.areaMode); drawArea(); updPeek();
 setTab('map');
 window.__bn = { setAM, setMode, setSnap, enterDraw, sheetVis, get mode() { return mode; }, drawArea, applyFogStyle, get S() { return S; }, setTab, goBack, get tab() { return curTab; }, roadAlign, edgeAlign, autoAlign, priorFix, onFix: (...a) => onFix(...a), get R() { return R; }, doPlan, startNav, stopNav, painted, map, IMP, snap, classifyCells, cellGeom, cellsInView, applyStatus, setCenter: (lat, lon, z) => map.jumpTo({ center: [lon, lat], zoom: z || 14 }) };
+
+/* ---------- 走行データ（今の速度・最高・平均・距離・走行時間） ---------- */
+function tripReset() { trip = { maxK: 0, movMs: 0, lastT: 0, fast: 0 }; tripShow(); }
+function tripTick(kmh, acc, now) {
+  if (!nav) return;
+  const dt = trip.lastT ? Math.min(5000, now - trip.lastT) : 0; trip.lastT = now;
+  if (kmh >= 3) trip.movMs += navKind === 'sim' ? dt * (S.sim || 1) : dt;   // 止まっている時間は数えない（信号待ち・休憩）。試走は早回しの分を足す
+  // 最高速：GPSの精度が良い時だけ。1回だけの跳ねは数えない（2回続けて超えたら更新）
+  if ((acc == null || acc <= 25) && kmh < 180) { if (kmh > trip.maxK) { trip.fast++; if (trip.fast >= 2 || navKind === 'sim') { trip.maxK = kmh; trip.fast = 0; } } else trip.fast = 0; }
+  tripShow();
+}
+function tripAvg() { return trip.movMs > 20000 ? Math.round(rodeM / 1000 / (trip.movMs / 3600000)) : 0; }
+const hm = ms => { const m = Math.round(ms / 60000); return `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}`; };
+function tripShow() { const e = $('#tMax'); if (!e) return; e.textContent = Math.round(trip.maxK); $('#tAvg').textContent = tripAvg(); $('#tDist').textContent = (rodeM / 1000).toFixed(1); $('#tTime').textContent = hm(trip.movMs); }
+function showTrip(mins, wasSim) {
+  $('#trKm').textContent = (rodeM / 1000).toFixed(1); $('#trCells').textContent = todayPaint; $('#trMov').textContent = hm(trip.movMs); $('#trAll').textContent = hm(mins * 60000);
+  $('#trAvg').textContent = tripAvg(); $('#trMax').textContent = Math.round(trip.maxK);
+  const log = store.get('log', []).filter(r => !r.sim), tot = log.reduce((a, r) => a + (r.km || 0), 0);
+  $('#trNote').textContent = (wasSim ? '試走の記録。' : '') + `平均は止まっている時間を除いた速さ。これまでの合計 ${tot.toFixed(1)}km。`;
+  $('#mTrip').classList.add('on');
+}
+$('#bTripOk').addEventListener('click', () => $('#mTrip').classList.remove('on'));
+
+/* ---------- GPSが途切れた時の知らせ ---------- */
+function gpsLost(on) { gpsLostOn = on; const b = $('#gpsBan'); if (b) b.hidden = !on; }
+setInterval(() => {
+  if (!nav || navKind === 'sim' || document.visibilityState !== 'visible') return;
+  const gap = Date.now() - lastFixT;
+  if (gap > 10000 && !gpsLostOn) gpsLost(true);
+  if (gap > 25000 && !gpsSaid) { gpsSaid = true; speak('GPSの電波が弱くなっています'); }
+}, 2000);
+
+/* ---------- 記録を消されにくくする・エラーを記録する ---------- */
+let persistAsked = false;
+function askPersist() { if (persistAsked) return; persistAsked = true; try { navigator.storage && navigator.storage.persist && navigator.storage.persist().catch(() => {}); } catch (e) {} }
+function logErr(m) { try { const L = store.get('errlog', []); L.unshift({ t: Date.now(), m: String(m).slice(0, 200) }); store.set('errlog', L.slice(0, 30)); } catch (e) {} }
+window.addEventListener('error', e => logErr((e.message || 'error') + ' @' + (e.lineno || '')));
+window.addEventListener('unhandledrejection', e => logErr('promise: ' + ((e.reason && e.reason.message) || e.reason)));
+
+/* ---------- オフライン：アプリ本体・地図・道路を端末に保存 ---------- */
+if ('serviceWorker' in navigator && window.isSecureContext && !/[?&]nosw/.test(location.search)) {
+  window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(e => logErr('sw: ' + e.message)));
+}
+function netState() { document.body.classList.toggle('offline', navigator.onLine === false); }
+window.addEventListener('online', netState); window.addEventListener('offline', netState); netState();
+function lon2x(lo, z) { return Math.floor((lo + 180) / 360 * 2 ** z); }
+function lat2y(la, z) { const r = la * Math.PI / 180; return Math.floor((1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2 * 2 ** z); }
+function vecTemplates() {
+  const out = []; try { const st = map.getStyle(); for (const id in st.sources) { const src = map.getSource(id); if (src && src.type === 'vector' && src.tiles && src.tiles.length) out.push({ t: src.tiles[0], max: Math.min(14, src.maxzoom || 14) }); } } catch (e) {}
+  return out;
+}
+// 点の列（ルート）や四角（表示範囲）から、保存する地図タイルの一覧を作る
+function tileList(pts, box) {
+  const set = new Set(), T = vecTemplates(); if (!T.length) return [];
+  for (const { t, max } of T) {
+    for (let z = 6; z <= max; z++) {
+      const pad = z >= max - 1 ? 1 : 0;
+      const add = (x, y) => { for (let dx = -pad; dx <= pad; dx++) for (let dy = -pad; dy <= pad; dy++) set.add(t.replace('{z}', z).replace('{x}', x + dx).replace('{y}', y + dy)); };
+      if (pts) { let last = null; for (const p of pts) { const x = lon2x(p[1], z), y = lat2y(p[0], z), k = x + ',' + y; if (k !== last) { add(x, y); last = k; } } }
+      if (box) { const [s, w, n, e] = box; for (let x = lon2x(w, z); x <= lon2x(e, z); x++) for (let y = lat2y(n, z); y <= lat2y(s, z); y++) set.add(t.replace('{z}', z).replace('{x}', x).replace('{y}', y)); }
+    }
+  }
+  return [...set];
+}
+let offBusy = false;
+async function saveTiles(urls, label, quiet) {
+  if (!window.caches) { if (!quiet) toast('この端末では地図を保存できない'); return 0; }
+  if (offBusy) { if (!quiet) toast('いま保存中'); return 0; } offBusy = true;
+  let done = 0, got = 0, fail = 0; const c = await caches.open('bn-tiles'), q = urls.slice();
+  const one = async () => { while (q.length) { const u = q.shift();
+    try { if (!(await c.match(u))) { const r = await fetch(u); if (r.ok) { await c.put(u, r); got++; } else fail++; } } catch (e) { fail++; }
+    done++; if (!quiet && done % 25 === 0) toast(`${label}：地図を保存中 ${done}/${urls.length}`, 2500); } };
+  try { await Promise.all(Array.from({ length: 6 }, one)); } finally { offBusy = false; }
+  // 文字（ラテン文字の分。日本語は端末の文字で描くので不要）
+  try { const st = map.getStyle(); if (st.glyphs) { const fonts = new Set(); for (const l of st.layers) { const f = l.layout && l.layout['text-font']; if (Array.isArray(f)) fonts.add(f.join(',')); }
+    for (const f of fonts) for (const r of ['0-255', '256-511', '8192-8447', '12288-12543', '65280-65535']) { const u = st.glyphs.replace('{fontstack}', encodeURIComponent(f)).replace('{range}', r); fetch(u).catch(() => {}); } } } catch (e) {}
+  if (!quiet || fail) toast(fail ? `${label}：保存${urls.length - fail}/${urls.length}（${fail}枚は電波の良い所でもう一度）` : `${label}：地図を保存した（${urls.length}枚）`, 3500);
+  return got;
+}
+function saveRouteTiles(quiet) { if (!R || !R.pts) { toast('先にルートを作って'); return; } const urls = tileList(R.pts.filter((p, i) => i % 3 === 0 || i === R.pts.length - 1), null); if (urls.length) saveTiles(urls, 'ルート周辺', quiet); }
+$('#bOffRoute').addEventListener('click', () => saveRouteTiles(false));
+$('#bSaveArea').addEventListener('click', async () => {
+  const b = map.getBounds(), box = [b.getSouth(), b.getWest(), b.getNorth(), b.getEast()];
+  const km = hav(box[0], box[1], box[2], box[3]) / 1000;
+  if (km > 45) { toast('範囲が広すぎる。もう少し拡大して（対角45kmまで）', 3500); return; }
+  const urls = tileList(null, box); toast(`地図 ${urls.length}枚と道路データを保存します`, 2500);
+  await saveTiles(urls, '表示範囲', false);
+  try { const m = (planArgs && planArgs.mode) || S.mode || 'moto'; const r = await call('prefetch', { boxes: [box], mode: m }); toast(`道路データも保存した（道 ${r.ways.toLocaleString()}本）`, 3500); }
+  catch (e) { toast('道路データは保存できなかった：' + e.message, 5000); }
+  offNoteUpd();
+});
+armBtn($('#bClearTiles'), 'もう一回押すと消す', async () => { try { await caches.delete('bn-tiles'); toast('保存した地図を消した'); offNoteUpd(); } catch (e) {} });
+bindChk('#cAutoOff', 'autoOffline');
+async function offNoteUpd() {
+  let t = 'アプリ本体は一度開けば電波がなくても起動する。道路データは一度計算した区画を30日保存し、期限切れでも電波がない時は古いデータで計算する。';
+  try { const c = await caches.open('bn-tiles'), n = (await c.keys()).length; t = `保存した地図 ${n.toLocaleString()}枚。` + t;
+    if (navigator.storage && navigator.storage.estimate) { const e = await navigator.storage.estimate(); t += `（使用 ${(e.usage / 1e6).toFixed(0)}MB）`; } } catch (e) {}
+  $('#offNote').textContent = t;
+  const L = store.get('errlog', []); $('#errNote').textContent = L.length ? `動作の記録：直近のエラー ${L.length}件（最新：${new Date(L[0].t).toLocaleString('ja-JP')} ${L[0].m}）` : '';
+}
+document.getElementById('mSet') && new MutationObserver(() => { if ($('#mSet').classList.contains('on')) offNoteUpd(); }).observe($('#mSet'), { attributes: true, attributeFilter: ['class'] });
 }

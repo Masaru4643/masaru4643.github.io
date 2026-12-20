@@ -54,12 +54,14 @@ function tilesFor(box, kind) { const [dy, dx] = kind === 'm' ? TM : TA, out = []
   return out; }
 function tileBox(k) { const [kind, i, j] = k.split(':'); const [dy, dx] = kind === 'm' ? TM : TA; return [+i*dy, +j*dx, (+i+1)*dy, (+j+1)*dx]; }
 let dbp = null;
-function db() { if (!dbp) dbp = new Promise((res) => { try { const r = indexedDB.open('bumpnav', 1);
+// 道路データの保存先（アプリ本体の保存先'bumpnav'とは別にする：同じ名前だと片方の保存が効かなくなっていた）
+function db() { if (!dbp) dbp = new Promise((res) => { try { const r = indexedDB.open('bumpnav-roads', 1);
   r.onupgradeneeded = () => r.result.createObjectStore('tiles', { keyPath: 'k' }); r.onsuccess = () => res(r.result); r.onerror = () => res(null); } catch (e) { res(null); } });
   return dbp; }
 async function idbGet(k) { const d = await db(); if (!d) return null; return new Promise(res => { try { const q = d.transaction('tiles').objectStore('tiles').get(k); q.onsuccess = () => res(q.result || null); q.onerror = () => res(null); } catch (e) { res(null); } }); }
 async function idbPut(v) { const d = await db(); if (!d) return; return new Promise(res => { try { const t = d.transaction('tiles', 'readwrite'); t.objectStore('tiles').put(v); t.oncomplete = () => res(); t.onerror = () => res(); } catch (e) { res(); } }); }
 const MAXAGE = 30*24*3600*1000;
+let FETCH_NOTE = '';
 // 道路データのサーバーに聞く：2台に同時に聞いて、早く正しく返ってきた方を使う（遅い・壊れているサーバーを待たない）
 async function overpass(q, endpoints, rot = 0) {
   const base = (endpoints && endpoints.length ? endpoints : ENDPOINTS).slice(), list = base.slice(rot % base.length).concat(base.slice(0, rot % base.length));
@@ -98,7 +100,8 @@ async function fetchRoads(areaBoxes, corridorBox, endpoints) {
   const need = new Set(); for (const b of areaBoxes) for (const k of tilesFor(b, AK)) need.add(k);
   if (corridorBox) for (const k of tilesFor(corridorBox, 'm')) need.add(k);
   const have = new Map(), haveR = new Map(), haveB = new Map(), miss = [];
-  for (const k of need) { const v = await idbGet(CACHE_V + k); if (v && Date.now() - v.t < MAXAGE) { have.set(k, v.w); haveR.set(k, v.r || []); haveB.set(k, v.b || []); } else miss.push(k); }
+  const stale = new Map();
+  for (const k of need) { const v = await idbGet(CACHE_V + k); if (v && Date.now() - v.t < MAXAGE) { have.set(k, v.w); haveR.set(k, v.r || []); haveB.set(k, v.b || []); } else { miss.push(k); if (v) stale.set(k, v); } }
   // 足りない区画を、近いものどうしでまとめて1回の問い合わせにする（四角1つで聞くとサーバーが速い）
   const chunks = [];
   for (const kind of ['a', 'w', 'm']) {
@@ -141,9 +144,21 @@ async function fetchRoads(areaBoxes, corridorBox, endpoints) {
   };
   // 2つずつ同時に取りに行く
   const queue = chunks.slice(); const workers = []; let rot = 0;
-  const tryChunk = async part => { const r0 = rot++; try { await runChunk(part, r0); } catch (e) { say('道路データのサーバーが混んでいるので、少し待ってもう一回聞いています', 8); await new Promise(res => setTimeout(res, 3500)); await runChunk(part, r0 + 1); } };
+  const failed = [];
+  const useStale = part => { let ok = true; for (const k of part) { const v = stale.get(k); if (v) { have.set(k, v.w); haveR.set(k, v.r || []); haveB.set(k, v.b || []); } else ok = false; } return ok; };
+  const tryChunk = async part => { const r0 = rot++;
+    try { await runChunk(part, r0); return; } catch (e) {}
+    // 電波がない・サーバーが落ちている：前に保存した古い道路データで代わりにする
+    if (useStale(part)) { FETCH_NOTE = '電波が弱いので、前に保存した道路データで計算した'; doneN += part.length; return; }
+    say('道路データのサーバーが混んでいるので、少し待ってもう一回聞いています', 8); await new Promise(res => setTimeout(res, 3500));
+    try { await runChunk(part, r0 + 1); } catch (e) { failed.push(...part); doneN += part.length; } };
   for (let w = 0; w < Math.min(2, queue.length); w++) workers.push((async () => { while (queue.length) await tryChunk(queue.shift()); })());
   await Promise.all(workers);
+  if (failed.length) {
+    // 一部だけ取れなかった時は、取れた分で続ける（全部止まるよりまし）。大半が取れない時は理由を伝えて止める
+    if (failed.length > Math.max(2, need.size * 0.2)) throw new Error(`道路データのサーバーにつながらない（電波が弱い・サーバー混雑）。${need.size - failed.length}/${need.size}区画しか取れなかった。少し待ってもう一度`);
+    FETCH_NOTE = `道路データが一部（${failed.length}/${need.size}区画）取れなかったので、その辺りは道が少なめで計算した`;
+  }
 
   const els = [];
   for (const w of have.values()) for (const cw of w) els.push({ type: 'way', id: cw.id, nodes: cw.n, tags: cw.t, geometry: Array.from({ length: cw.g.length / 2 }, (_, i) => isNaN(cw.g[2*i]) ? null : { lat: cw.g[2*i], lon: cw.g[2*i+1] }) });
@@ -769,13 +784,19 @@ async function pois(p) {
 }
 onmessage = async (ev) => {
   const { id, type, payload } = ev.data;
+  FETCH_NOTE = '';
   try {
     let result;
-    if (type === 'plan') result = await plan(payload);
+    if (type === 'prefetch') {
+      const m0 = OPT.mode; OPT.mode = ['moto', 'car', 'bike', 'walk'].includes(payload.mode) ? payload.mode : 'moto';
+      try { const el = await fetchRoads(payload.boxes, null, payload.endpoints); result = { ways: el.filter(e => e.type === 'way').length }; } finally { OPT.mode = m0; }
+    }
+    else if (type === 'plan') result = await plan(payload);
     else if (type === 'reroute') { try { result = reroute(payload); } catch (e) { if (!payload.ahead) throw e; result = await rejoin(payload); } }
     else if (type === 'pois') result = await pois(payload);
     else if (type === 'detour') { try { result = detour(payload); } catch (e) { if (!payload.ahead || /近くに道がない/.test(e.message)) throw e; result = await detourLine(payload); } }
     else if (type === 'roads') result = await roadsBox(payload);
+    if (FETCH_NOTE && result && typeof result === 'object' && !Array.isArray(result)) result.note = FETCH_NOTE;
     postMessage({ id, type: 'done', result });
   } catch (e) { postMessage({ id, type: 'error', message: e.message || String(e) }); }
 };

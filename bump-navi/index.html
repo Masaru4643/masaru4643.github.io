@@ -78,6 +78,16 @@ body.nav #banner{display:grid}
 #mdist{font-size:42px;font-weight:800;line-height:1}
 #mtext{font-size:19px;font-weight:700}
 #mnext{grid-column:1/-1;font-size:15px;color:#ffd7ad;border-top:1px solid var(--line);padding-top:6px;margin-top:6px;display:none}
+#gpsBan{grid-column:1/-1;background:#b45309;color:#fff;border-radius:10px;padding:4px 10px;font-weight:700;margin-top:6px;font-size:14px}
+#gpsBan[hidden]{display:none}
+#offChip{position:fixed;left:50%;transform:translateX(-50%);top:calc(var(--sat, 0px) + 6px);z-index:6;background:#374151;color:#fff;font-size:12px;border-radius:999px;padding:3px 10px;display:none;white-space:nowrap}
+body.offline #offChip{display:block}
+.stats.trip{grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;margin:0 0 10px}
+.stats.trip b{font-size:clamp(16px,5vw,20px);font-variant-numeric:tabular-nums}
+.stats.trip span{font-size:11px}
+.stats.trip.big{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:10px 0}
+.stats.trip.big b{font-size:26px}
+.stats.trip.big span{font-size:12px}
 #offr{grid-column:1/-1;background:var(--red);color:#fff;border-radius:10px;padding:4px 10px;font-weight:700;display:none;margin-top:6px}
 #pbar{position:absolute;left:0;bottom:0;height:4px;width:0;background:var(--paint)}
 #eco{position:fixed;inset:0;background:#000;color:#fff;display:none;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:calc(var(--sat) + 20px) 20px calc(var(--sab) + 20px);z-index:6;text-align:center}
@@ -89,12 +99,14 @@ body.nav #banner{display:grid}
 #ecoStat{font-size:18px;color:#9aa3ae}
 #ecoHint{font-size:14px;color:#6b7280;margin-top:16px}
 </style>
+<div id="offChip" role="status">オフライン（保存データで動作中）</div>
 <div id="banner" role="status" aria-live="polite">
   <svg id="arrow" viewBox="0 0 100 100"></svg>
   <div id="mdist">–</div>
   <div id="mtext">ルートに乗ってください</div>
   <div id="mnext"></div>
   <div id="offr">ルートを外れた → 戻り道を計算中</div>
+  <div id="gpsBan" hidden>GPSの電波を探しています（トンネル・高架下・建物の中では止まります）</div>
   <i id="pbar"></i>
 </div>
 <div id="eco" role="status" aria-live="polite">
@@ -560,6 +572,7 @@ body.nav #sheet .stats{margin-top:12px}
       <div class="warnbox" id="rWarn"></div>
       <p id="rNote"></p>
       <div class="row"><button class="sm" id="bSim">試走</button><button class="sm" id="bGpx">GPXで保存</button><button class="sm" id="bShare">共有</button></div>
+      <div class="row"><button class="sm" id="bOffRoute">このルートの地図をオフライン保存</button></div>
       <div class="row"><button class="sm" id="bBack">条件を変えて作り直す</button></div>
     </div>
   </div>
@@ -568,6 +581,12 @@ body.nav #sheet .stats{margin-top:12px}
       <div><b id="nLeft">–</b><span id="nLeftL">残り km</span></div>
       <div><b id="nPaint">0</b><span>今日塗った</span></div>
       <div><b id="nTarget">–</b><span id="nTargetL">目標の残り</span></div>
+    </div>
+    <div class="stats trip" aria-label="走行データ">
+      <div><b id="tMax">0</b><span>最高 km/h</span></div>
+      <div><b id="tAvg">0</b><span>平均 km/h</span></div>
+      <div><b id="tDist">0.0</b><span>走った km</span></div>
+      <div><b id="tTime">0:00</b><span>走行時間</span></div>
     </div>
     <div class="row"><button class="sm" id="bEco">省電力表示</button><button class="sm" id="bRest">給油・休憩</button><button class="sm" id="bReplan">作り直す</button></div>
     <div class="row"><button class="warn" id="bStop">長押しで終了</button></div>
@@ -647,6 +666,11 @@ body.nav #sheet .stats{margin-top:12px}
     <h3>プライバシー</h3>
     <label class="tg"><span>GPXの書き出しで、家のまわり（300m）を消す</span><input type="checkbox" id="cPriv"></label>
     <p class="note">地図・道路・検索の取得で、表示している場所が地図サーバー（OpenFreeMap・OpenStreetMap）に送られる。塗った記録・家・ピンはこの端末の中だけに保存して、どこにも送らない。</p>
+    <h3>オフライン（電波がない所でも使う）</h3>
+    <label class="tg"><span>ルートを作ったら、その周りの地図を自動で端末に保存する（1ルート約5〜20MB）</span><input type="checkbox" id="cAutoOff"></label>
+    <div class="row"><button class="sm" id="bSaveArea">いま表示している範囲を保存（地図＋道路）</button></div>
+    <p class="note" id="offNote">アプリ本体は一度開けば電波がなくても起動する。道路データは一度計算した区画を30日保存し、期限切れでも電波がない時は古いデータで計算する。</p>
+    <div class="row"><button class="sm" id="bClearTiles">保存した地図を消す</button></div>
     <h3>走行記録</h3>
     <div class="list" id="log"></div>
     <h3>データの保護</h3>
@@ -658,6 +682,7 @@ body.nav #sheet .stats{margin-top:12px}
     </details>
     <p id="resetNote"></p>
     <h3>このアプリについて</h3>
+    <p class="note" id="errNote"></p>
     <p>マスはBumpと同じH3（解像度10・1辺約76m）。実測では、走った道からマスの中心まで50m以内なら98〜100%塗れていたので、その距離で計算している。自動車専用道路・私道は通らず、一方通行は守る。道路データとスポットは一度取った区画を端末に保存。地図 © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors / <a href="https://openfreemap.org">OpenFreeMap</a>。</p>
     <div class="row"><button class="sm" id="bGuide">使い方</button><button class="sm" id="bClose">閉じる</button></div>
   </div>
@@ -693,6 +718,21 @@ body.nav #sheet .stats{margin-top:12px}
     <div class="row"><button class="sm" id="cGoal">ゴールにする</button><button class="sm" id="cGo">今すぐここへ寄る</button></div>
     <div class="row"><button class="sm" id="cSave">ピンとして保存</button><button class="sm" id="cGmap">Googleマップで開く</button></div>
     <div class="row"><button class="warn sm" id="cDel">ピンを削除</button><button class="sm" id="cClose">閉じる</button></div>
+  </div>
+</div>
+<div class="modal" id="mTrip" role="dialog" aria-modal="true" aria-labelledby="trTitle">
+  <div class="mbox">
+    <h2 id="trTitle">今日の走り</h2>
+    <div class="stats trip big">
+      <div><b id="trKm">0</b><span>走った km</span></div>
+      <div><b id="trCells">0</b><span>塗ったマス</span></div>
+      <div><b id="trMov">0:00</b><span>走行時間</span></div>
+      <div><b id="trAll">0:00</b><span>出発から</span></div>
+      <div><b id="trAvg">0</b><span>平均 km/h</span></div>
+      <div><b id="trMax">0</b><span>最高 km/h</span></div>
+    </div>
+    <p class="note" id="trNote"></p>
+    <div class="row"><button class="pri" id="bTripOk">OK</button></div>
   </div>
 </div>
 <div class="modal" id="mRest" role="dialog" aria-modal="true" aria-labelledby="rsTitle">
@@ -748,6 +788,6 @@ body.imp #sheet,body.imp #fabs,body.imp #est,body.imp #cross,body.imp #legend,bo
 
 <script src="lib/maplibre-gl-csp.js"></script>
 <script src="lib/h3-js.umd.js"></script>
-<script src="app.js?v=3.7.3"></script>
+<script src="app.js?v=3.8.0"></script>
 </body>
 </html>
