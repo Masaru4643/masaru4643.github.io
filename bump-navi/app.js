@@ -1250,9 +1250,14 @@ function goBack() {
 document.addEventListener('keydown', e => { if (e.key === 'Escape') goBack(); });
 
 /* ---------- 地図を触っている間はボタンを消して、手を止めると戻す ---------- */
-let busyT = 0;
-map.on('movestart', e => { if (!e.originalEvent || nav) return; clearTimeout(busyT); document.body.classList.add('mapbusy'); });
-map.on('moveend', () => { clearTimeout(busyT); busyT = setTimeout(() => document.body.classList.remove('mapbusy'), 1200); });
+let busyT = null;
+// 指を離してから1秒でボタンを戻す（地図がすべり続けていても待たない）
+const touching = new Set();
+const unbusy = ms => { clearTimeout(busyT); busyT = setTimeout(() => { busyT = null; document.body.classList.remove('mapbusy'); }, ms); };
+map.on('movestart', e => { if (!e.originalEvent || nav) return; clearTimeout(busyT); busyT = null; document.body.classList.add('mapbusy'); });
+map.getCanvasContainer().addEventListener('pointerdown', e => touching.add(e.pointerId), { passive: true });
+for (const ev of ['pointerup', 'pointercancel']) window.addEventListener(ev, e => { if (!touching.delete(e.pointerId) || touching.size) return; if (document.body.classList.contains('mapbusy')) unbusy(1000); }, { passive: true });
+map.on('moveend', () => { if (document.body.classList.contains('mapbusy') && !touching.size && busyT == null) unbusy(1000); });
 
 /* ---------- 制覇率 ---------- */
 let MUNI = null, muniLoading = null;
