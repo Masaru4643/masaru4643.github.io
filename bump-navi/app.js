@@ -226,7 +226,7 @@ $('#bFog').addEventListener('click', () => { fogOn = !fogOn; $('#bFog').setAttri
 let worker = null, reqId = 0; const pending = new Map();
 function getWorker() {
   if (worker) return worker;
-  worker = new Worker('worker.js?v=3.8.0');
+  worker = new Worker('worker.js?v=3.8.1');
   worker.onmessage = ev => { const m = ev.data;
     if (m.type === 'progress') { $('#busyMsg').textContent = m.msg; if (m.pct != null) $('#prog i').style.width = m.pct + '%'; return; }
     const p = pending.get(m.id); if (!p) return; pending.delete(m.id);
@@ -334,13 +334,13 @@ function arrowSvg(type) {
 }
 let nav = false, free = false, follow = true, watchId = null, simT = null, wake = null, offCount = 0, rerouting = false, lastReroute = 0;
 let todayPaint = 0, lastDoneUpd = 0, startedAt = 0, rodeM = 0, lastFix = null, eco = false, track = [], lastSave = 0, targetsTotal = 0;
-let trip = { maxK: 0, movMs: 0, lastT: 0, fast: 0 }, lastFixT = 0, gpsSaid = false, gpsLostOn = false, navKind = '';
+let simPainted = new Set(), trip = { maxK: 0, movMs: 0, lastT: 0, fast: 0 }, lastFixT = 0, gpsSaid = false, gpsLostOn = false, navKind = '';
 function setFollow(v) { follow = v; document.body.classList.toggle('free-look', nav && !v); }
 $('#bFollow').addEventListener('click', () => setFollow(true));
 async function startNav(kind) {
   free = kind === 'free'; if (!free && !R) return;
   nav = true; setFollow(true); todayPaint = 0; offCount = 0; rodeM = 0; lastFix = null; startedAt = Date.now(); track = []; targetsTotal = targets.size;
-  tripReset(); lastFixT = Date.now(); gpsSaid = false; askPersist(); navKind = kind;
+  tripReset(); lastFixT = Date.now(); gpsSaid = false; askPersist(); navKind = kind; simPainted = new Set();
   view('vNav'); navLook(); $('#nPaint').textContent = '0';
   $('#nLeftL').textContent = free ? '走った km' : '残り km'; $('#nTargetL').textContent = free ? '経過' : '目標の残り';
   $('#bReplan').style.display = free ? 'none' : ''; $('#bRest').style.display = free ? 'none' : '';
@@ -398,6 +398,8 @@ function paintAt(la, lo, acc) {
   if (acc != null && acc > 40) return;
   const c = h3.latLngToCell(la, lo, 10);
   if (painted.has(c)) return;
+  // 試走では本当の記録に塗らない（前は試走のマスも塗った扱いになっていた）
+  if (navKind === 'sim') { if (simPainted.has(c)) return; simPainted.add(c); todayPaint++; $('#nPaint').textContent = todayPaint; if (targets.has(c)) updTargetsLeft(); return; }
   painted.add(c); fogKnown.delete(c); savePainted(); todayPaint++; $('#nPaint').textContent = todayPaint;
   if (targets.has(c)) updTargetsLeft(); beep(); toast(`+1マス（今日 ${todayPaint}）`, 900); refreshFog();
   if (S.voiceProg && todayPaint % 25 === 0) setTimeout(() => speak(`${todayPaint}マス塗りました`), 600);
@@ -405,7 +407,7 @@ function paintAt(la, lo, acc) {
 function onFix(la, lo, acc, heading, speed) {
   if (!nav) return;
   lastFixT = Date.now(); if (gpsLostOn) gpsLost(false);
-  if (lastFix && (acc == null || acc <= 40)) { const dd = hav(lastFix[0], lastFix[1], la, lo); if (dd < 300) { rodeM += dd; odoAdd(dd); } }
+  if (lastFix && (acc == null || acc <= 40)) { const dd = hav(lastFix[0], lastFix[1], la, lo); if (dd < 300) { rodeM += dd; if (navKind !== 'sim') odoAdd(dd); } }
   updSpeed(la, lo, speed, acc);
   if ((acc == null || acc <= 30) && (!track.length || hav(track[track.length-1][0], track[track.length-1][1], la, lo) > 8)) track.push([+la.toFixed(6), +lo.toFixed(6)]);
   paintAt(la, lo, acc);
@@ -449,7 +451,7 @@ function onFix(la, lo, acc, heading, speed) {
     map.getSource('done').setData({ type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: R.pts.slice(0, Math.max(2, k)).map(p => [p[1], p[0]]).concat([[lo, la]]) } }); }
   if (R.L - R.prog < 25) { speak(`ゴールです。今日は${todayPaint}マス塗りました。おつかれさま`); stopNav(`ゴール！今日は${todayPaint}マス塗った`, true); }
 }
-function updTargetsLeft() { let n = 0; for (const c of targets) if (!painted.has(c)) n++; $('#nTarget').textContent = n;
+function updTargetsLeft() { let n = 0; for (const c of targets) if (!painted.has(c) && !(navKind === 'sim' && simPainted.has(c))) n++; $('#nTarget').textContent = n;
   if (nav && targetsTotal > 20 && S.voiceProg) { const done = 1 - n / targetsTotal; if (!updTargetsLeft.h && done >= 0.5) { updTargetsLeft.h = true; setTimeout(() => speak('目標のマスの半分を塗りました'), 900); } } }
 function updEco(type, dtxt, label, next) { if (!eco) return;
   $('#ecoArrow').innerHTML = arrowSvg(type); $('#ecoDist').textContent = type === 'free' ? '記録中' : dtxt; $('#ecoText').textContent = type === 'free' ? '' : label; $('#ecoNext').textContent = next || '';
