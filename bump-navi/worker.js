@@ -14,8 +14,8 @@ const NO = new Set(['no','private','agricultural','forestry','delivery','emergen
 const YES = new Set(['yes','permissive','designated','destination','customers']);
 let OPT = { avoidToll: true, mode: 'moto', deadEnd: 'avoid', keep: [], debug: false };
 const CACHE_V = 'v6:';   // 道路キャッシュの版（右左折禁止・制限速度などを足したので取り直す）
-const ENDPOINTS = ['https://overpass-api.de/api/interpreter','https://overpass.private.coffee/api/interpreter',
-  'https://overpass.kumi.systems/api/interpreter','https://maps.mail.ru/osm/tools/overpass/api/interpreter'];
+const ENDPOINTS = ['https://overpass.private.coffee/api/interpreter','https://overpass-api.de/api/interpreter',
+  'https://maps.mail.ru/osm/tools/overpass/api/interpreter','https://overpass.kumi.systems/api/interpreter'];
 const RAD = Math.PI/180;
 function hav(a, b, c, d) { const p1 = a*RAD, p2 = c*RAD, dp = p2-p1, dl = (d-b)*RAD;
   const x = Math.sin(dp/2)**2 + Math.cos(p1)*Math.cos(p2)*Math.sin(dl/2)**2; return 12742017.6*Math.asin(Math.sqrt(x)); }
@@ -60,21 +60,38 @@ function db() { if (!dbp) dbp = new Promise((res) => { try { const r = indexedDB
 async function idbGet(k) { const d = await db(); if (!d) return null; return new Promise(res => { try { const q = d.transaction('tiles').objectStore('tiles').get(k); q.onsuccess = () => res(q.result || null); q.onerror = () => res(null); } catch (e) { res(null); } }); }
 async function idbPut(v) { const d = await db(); if (!d) return; return new Promise(res => { try { const t = d.transaction('tiles', 'readwrite'); t.objectStore('tiles').put(v); t.oncomplete = () => res(); t.onerror = () => res(); } catch (e) { res(); } }); }
 const MAXAGE = 30*24*3600*1000;
-async function overpass(q, endpoints) {
-  let errs = [];
-  for (const url of (endpoints && endpoints.length ? endpoints : ENDPOINTS)) {
+// 道路データのサーバーに聞く：2台に同時に聞いて、早く正しく返ってきた方を使う（遅い・壊れているサーバーを待たない）
+async function overpass(q, endpoints, rot = 0) {
+  const base = (endpoints && endpoints.length ? endpoints : ENDPOINTS).slice(), list = base.slice(rot % base.length).concat(base.slice(0, rot % base.length));
+  const ctls = new Set(), errs = [];
+  const one = async url => {
     const host = new URL(url).host;
-    for (let attempt = 0; attempt < (url === ENDPOINTS[0] ? 2 : 1); attempt++) {
+    for (let a = 0; a < 3; a++) {
+      const ctl = new AbortController(); ctls.add(ctl); const tm = setTimeout(() => ctl.abort(), 60000); const t0 = Date.now();
       try {
-        const ctl = new AbortController(); const tm = setTimeout(() => ctl.abort(), 45000);
         const r = await fetch(url, { method: 'POST', body: 'data=' + encodeURIComponent(q), headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, signal: ctl.signal });
-        const txt = await r.text(); clearTimeout(tm);
-        if (r.ok && txt[0] === '{') { const d = JSON.parse(txt); if (d.elements) return d.elements; }
-        errs.push(host + ' ' + r.status); if (r.status === 429 || r.status === 504) await new Promise(s => setTimeout(s, 2500));
-      } catch (e) { errs.push(host + (e.name === 'AbortError' ? ' 時間切れ' : ' 接続失敗')); }
+        const txt = await r.text();
+        if (r.ok && txt[0] === '{') { const d = JSON.parse(txt); if (d.elements && !(d.remark && /runtime error/i.test(d.remark) && !d.elements.length)) return d.elements; errs.push(host + ' ' + (d.remark || '中身なし').slice(0, 40)); }
+        else errs.push(host + ' ' + r.status + (/runtime error|too busy|rate_limited/i.test(txt) ? '（混雑・故障）' : ''));
+        // すぐ失敗した時（故障中の窓口に当たった・混雑）は少し待ってやり直す。429（聞きすぎ）は長めに待つ
+        if (Date.now() - t0 > 20000) break;
+        const ra = +(r.headers.get('Retry-After') || 0);
+        await new Promise(res => setTimeout(res, r.status === 429 ? Math.min(8000, Math.max(2500, ra * 1000)) * (a + 1) : 700 * (a + 1)));
+      } catch (e) { if (e.name === 'AbortError' && done) throw e; errs.push(host + (e.name === 'AbortError' ? ' 時間切れ' : ' 接続失敗')); if (Date.now() - t0 > 20000) break; await new Promise(res => setTimeout(res, 500)); }
+      finally { clearTimeout(tm); ctls.delete(ctl); }
     }
-  }
-  throw new Error('道路データのサーバーが全部つながらなかった（' + errs.join(' / ') + '）。少し時間をおいてもう一回押して');
+    throw new Error(host);
+  };
+  let done = false;
+  return new Promise((resolve, reject) => {
+    let next = 0, active = 0; const timers = [];
+    const finish = (ok, v) => { if (done) return; done = true; timers.forEach(clearTimeout); for (const c of ctls) try { c.abort(); } catch (e) {} ok ? resolve(v) : reject(v); };
+    const launch = () => { if (done) return; if (next >= list.length) { if (!active) finish(false, new Error('道路データのサーバーが全部つながらなかった（' + errs.slice(-6).join(' / ') + '）。電波の良い所で、少し時間をおいてもう一回押して')); return; }
+      const url = list[next++]; active++;
+      one(url).then(v => finish(true, v), () => { active--; launch(); }); };
+    launch();                                              // まず1台
+    timers.push(setTimeout(launch, 5000), setTimeout(launch, 13000));   // 遅ければ他の台にも同時に聞く
+  });
 }
 async function fetchRoads(areaBoxes, corridorBox, endpoints) {
   const AK = OPT.mode === 'bike' || OPT.mode === 'walk' ? 'w' : 'a';
@@ -82,13 +99,28 @@ async function fetchRoads(areaBoxes, corridorBox, endpoints) {
   if (corridorBox) for (const k of tilesFor(corridorBox, 'm')) need.add(k);
   const have = new Map(), haveR = new Map(), haveB = new Map(), miss = [];
   for (const k of need) { const v = await idbGet(CACHE_V + k); if (v && Date.now() - v.t < MAXAGE) { have.set(k, v.w); haveR.set(k, v.r || []); haveB.set(k, v.b || []); } else miss.push(k); }
-  for (let i = 0; i < miss.length; i += 10) {
-    const part = miss.slice(i, i + 10);
-    say(`道路データを取得中（${Math.min(i + 10, miss.length)}/${miss.length}区画・キャッシュ済み${have.size}区画）`, 5 + Math.round(15 * i / Math.max(1, miss.length)));
-    const qs = part.map(k => `way["highway"~"^(${k[0] === 'a' ? ALL : k[0] === 'w' ? ALLW : MAJOR})$"](${bb(tileBox(k))});`).join('');
-    const bq = part.filter(k => k[0] !== 'm').map(k => `node["barrier"](${bb(tileBox(k))});`).join('');
-    const rq = part.map(k => `relation["type"="restriction"](${bb(tileBox(k))});`).join('');
-    const els = await overpass(`[out:json][timeout:90];(${qs});out body geom qt;(${rq});out body qt;` + (bq ? `(${bq});out body qt;` : ''), endpoints);
+  // 足りない区画を、近いものどうしでまとめて1回の問い合わせにする（四角1つで聞くとサーバーが速い）
+  const chunks = [];
+  for (const kind of ['a', 'w', 'm']) {
+    const ks = miss.filter(k => k[0] === kind).map(k => { const [, i, j] = k.split(':'); return { k, i: +i, j: +j }; }).sort((a, b) => a.i - b.i || a.j - b.j);
+    const MAXN = kind === 'm' ? 6 : 12;
+    while (ks.length) { const seed = ks.shift(), grp = [seed];
+      ks.sort((a, b) => Math.hypot(a.i - seed.i, a.j - seed.j) - Math.hypot(b.i - seed.i, b.j - seed.j));
+      while (ks.length && grp.length < MAXN) { const c = ks[0], all = grp.concat([c]);
+        const w = Math.max(...all.map(x => x.j)) - Math.min(...all.map(x => x.j)) + 1, h = Math.max(...all.map(x => x.i)) - Math.min(...all.map(x => x.i)) + 1;
+        if (all.length / (w * h) < 0.5 || w * h > MAXN * 1.6) break; grp.push(ks.shift()); }
+      chunks.push(grp.map(x => x.k)); } }
+  let doneN = 0; const total = miss.length;
+  if (total) say(`道路データを取得中（0/${total}区画・保存済み${have.size}区画）`, 5);
+  const runChunk = async (part, rot) => {
+    const kind = part[0][0], boxes = part.map(tileBox);
+    const U = [Math.min(...boxes.map(b => b[0])), Math.min(...boxes.map(b => b[1])), Math.max(...boxes.map(b => b[2])), Math.max(...boxes.map(b => b[3]))];
+    const area = b => (b[2] - b[0]) * (b[3] - b[1]), fill = boxes.reduce((a, b) => a + area(b), 0) / area(U);
+    const qb = fill >= 0.5 ? [U] : boxes, HW = kind === 'a' ? ALL : kind === 'w' ? ALLW : MAJOR;
+    const qs = qb.map(b => `way["highway"~"^(${HW})$"](${bb(b)});`).join('');
+    const bq = kind === 'm' ? '' : qb.map(b => `node["barrier"](${bb(b)});`).join('');
+    const rq = qb.map(b => `relation["type"="restriction"](${bb(b)});`).join('');
+    const els = await overpass(`[out:json][timeout:90];(${qs});out body geom qt;(${rq});out body qt;` + (bq ? `(${bq});out body qt;` : ''), endpoints, rot);
     const perB = new Map(part.map(k => [k, []]));
     for (const nd of els) { if (nd.type !== 'node' || !nd.tags || !nd.tags.barrier) continue; const t = {}; for (const k of ['barrier','access','motor_vehicle','motorcycle','motorcar','vehicle','bicycle','foot']) if (nd.tags[k] != null) t[k] = nd.tags[k];
       for (const k of part) { if (k[0] === 'm') continue; const b = tileBox(k); if (nd.lat >= b[0] && nd.lat <= b[2] && nd.lon >= b[1] && nd.lon <= b[3]) perB.get(k).push([nd.id, t]); } }
@@ -105,7 +137,14 @@ async function fetchRoads(areaBoxes, corridorBox, endpoints) {
       const walky = WALKWAYS.has((w.tags || {}).highway);
       for (const k of part) { if (k[0] === 'm' && !major) continue; if (k[0] === 'a' && walky) continue; const b = tileBox(k); if (n < b[0] || s > b[2] || e < b[1] || we > b[3]) continue; per.get(k).push(cw); } }
     for (const [k, w] of per) { have.set(k, w); await idbPut({ k: CACHE_V + k, t: Date.now(), w, r: perR.get(k), b: perB.get(k) }); haveR.set(k, perR.get(k)); haveB.set(k, perB.get(k)); }
-  }
+    doneN += part.length; say(`道路データを取得中（${doneN}/${total}区画）`, 5 + Math.round(15 * doneN / Math.max(1, total)));
+  };
+  // 2つずつ同時に取りに行く
+  const queue = chunks.slice(); const workers = []; let rot = 0;
+  const tryChunk = async part => { const r0 = rot++; try { await runChunk(part, r0); } catch (e) { say('道路データのサーバーが混んでいるので、少し待ってもう一回聞いています', 8); await new Promise(res => setTimeout(res, 3500)); await runChunk(part, r0 + 1); } };
+  for (let w = 0; w < Math.min(2, queue.length); w++) workers.push((async () => { while (queue.length) await tryChunk(queue.shift()); })());
+  await Promise.all(workers);
+
   const els = [];
   for (const w of have.values()) for (const cw of w) els.push({ type: 'way', id: cw.id, nodes: cw.n, tags: cw.t, geometry: Array.from({ length: cw.g.length / 2 }, (_, i) => isNaN(cw.g[2*i]) ? null : { lat: cw.g[2*i], lon: cw.g[2*i+1] }) });
   const bs = new Set(); for (const b of haveB.values()) for (const [id, t] of (b || [])) { if (bs.has(id)) continue; bs.add(id); els.push({ type: 'barrier', id, t }); }

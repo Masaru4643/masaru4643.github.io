@@ -226,7 +226,7 @@ $('#bFog').addEventListener('click', () => { fogOn = !fogOn; $('#bFog').setAttri
 let worker = null, reqId = 0; const pending = new Map();
 function getWorker() {
   if (worker) return worker;
-  worker = new Worker('worker.js?v=3.7.0');
+  worker = new Worker('worker.js?v=3.7.3');
   worker.onmessage = ev => { const m = ev.data;
     if (m.type === 'progress') { $('#busyMsg').textContent = m.msg; if (m.pct != null) $('#prog i').style.width = m.pct + '%'; return; }
     const p = pending.get(m.id); if (!p) return; pending.delete(m.id);
