@@ -1251,13 +1251,24 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape') goBack(); })
 
 /* ---------- 地図を触っている間はボタンを消して、手を止めると戻す ---------- */
 let busyT = null;
-// 指を離してから1秒でボタンを戻す（地図がすべり続けていても待たない）
-const touching = new Set();
+// 指を離してから1秒でボタンを戻す。指の数はタッチの情報で数え直すので、iPhoneで取りこぼしても残らない
+let fingers = 0, mouseDown = false, lastMove = 0;
+const isBusy = () => document.body.classList.contains('mapbusy');
 const unbusy = ms => { clearTimeout(busyT); busyT = setTimeout(() => { busyT = null; document.body.classList.remove('mapbusy'); }, ms); };
+const released = () => { if (!fingers && !mouseDown && isBusy()) unbusy(1000); };
 map.on('movestart', e => { if (!e.originalEvent || nav) return; clearTimeout(busyT); busyT = null; document.body.classList.add('mapbusy'); });
-map.getCanvasContainer().addEventListener('pointerdown', e => touching.add(e.pointerId), { passive: true });
-for (const ev of ['pointerup', 'pointercancel']) window.addEventListener(ev, e => { if (!touching.delete(e.pointerId) || touching.size) return; if (document.body.classList.contains('mapbusy')) unbusy(1000); }, { passive: true });
-map.on('moveend', () => { if (document.body.classList.contains('mapbusy') && !touching.size && busyT == null) unbusy(1000); });
+map.on('move', () => { lastMove = Date.now(); });
+const ctn = map.getCanvasContainer();
+ctn.addEventListener('touchstart', e => { fingers = e.touches.length; }, { passive: true });
+for (const ev of ['touchend', 'touchcancel']) window.addEventListener(ev, e => { fingers = e.touches ? e.touches.length : 0; released(); }, { passive: true, capture: true });
+ctn.addEventListener('mousedown', () => { mouseDown = true; }, { passive: true });
+window.addEventListener('mouseup', () => { mouseDown = false; released(); }, { passive: true, capture: true });
+for (const ev of ['pointerup', 'pointercancel']) window.addEventListener(ev, e => { if (e.pointerType === 'mouse') { mouseDown = false; released(); } }, { passive: true, capture: true });
+map.on('moveend', () => { if (isBusy() && busyT == null) unbusy(fingers || mouseDown ? 2500 : 1000); });
+// 念のため：地図が止まって2.5秒たっても消えたままなら必ず戻す
+setInterval(() => { if (isBusy() && Date.now() - lastMove > 2500) { clearTimeout(busyT); busyT = null; fingers = 0; mouseDown = false; document.body.classList.remove('mapbusy'); } }, 500);
+window.addEventListener('blur', () => { fingers = 0; mouseDown = false; if (isBusy()) unbusy(300); });
+document.addEventListener('visibilitychange', () => { if (document.hidden) { fingers = 0; mouseDown = false; document.body.classList.remove('mapbusy'); } });
 
 /* ---------- 制覇率 ---------- */
 let MUNI = null, muniLoading = null;
