@@ -8,10 +8,12 @@ let R_PAINT = 52;  // 実測：走った道から中心まで50m以内のマス�
 const DRIVE = new Set(['trunk','trunk_link','primary','primary_link','secondary','secondary_link','tertiary','tertiary_link','unclassified','residential','living_street']);
 const MAJOR = 'trunk|trunk_link|primary|primary_link|secondary|secondary_link|tertiary|tertiary_link';
 const ALL = MAJOR + '|unclassified|residential|living_street';
+const ALLW = ALL + '|service|footway|path|cycleway|pedestrian|steps|track';   // 自転車・徒歩用（歩道や小道も取る）
+const WALKWAYS = new Set(['service','footway','path','cycleway','pedestrian','steps','track']);
 const NO = new Set(['no','private','agricultural','forestry','delivery','emergency','use_sidepath','discouraged']);
 const YES = new Set(['yes','permissive','designated','destination','customers']);
-let OPT = { avoidToll: true };
-const CACHE_V = 'v5:';   // 道路キャッシュの版（右左折禁止・制限速度などを足したので取り直す）
+let OPT = { avoidToll: true, mode: 'moto', deadEnd: 'avoid', keep: [], debug: false };
+const CACHE_V = 'v6:';   // 道路キャッシュの版（右左折禁止・制限速度などを足したので取り直す）
 const ENDPOINTS = ['https://overpass-api.de/api/interpreter','https://overpass.private.coffee/api/interpreter',
   'https://overpass.kumi.systems/api/interpreter','https://maps.mail.ru/osm/tools/overpass/api/interpreter'];
 const RAD = Math.PI/180;
@@ -47,10 +49,10 @@ function makeProfile(p) {
 function bboxAround(lat, lon, m) { const dl = m/111320, dn = m/(111320*Math.cos(lat*RAD)); return [lat-dl, lon-dn, lat+dl, lon+dn]; }
 const bb = b => b.map(v => v.toFixed(5)).join(',');
 const TA = [0.02, 0.025], TM = [0.1, 0.125];           // 全道路タイル（約2.2km）／幹線タイル（約11km）
-function tilesFor(box, kind) { const [dy, dx] = kind === 'a' ? TA : TM, out = [];
+function tilesFor(box, kind) { const [dy, dx] = kind === 'm' ? TM : TA, out = [];
   for (let i = Math.floor(box[0]/dy); i <= Math.floor(box[2]/dy); i++) for (let j = Math.floor(box[1]/dx); j <= Math.floor(box[3]/dx); j++) out.push(kind + ':' + i + ':' + j);
   return out; }
-function tileBox(k) { const [kind, i, j] = k.split(':'); const [dy, dx] = kind === 'a' ? TA : TM; return [+i*dy, +j*dx, (+i+1)*dy, (+j+1)*dx]; }
+function tileBox(k) { const [kind, i, j] = k.split(':'); const [dy, dx] = kind === 'm' ? TM : TA; return [+i*dy, +j*dx, (+i+1)*dy, (+j+1)*dx]; }
 let dbp = null;
 function db() { if (!dbp) dbp = new Promise((res) => { try { const r = indexedDB.open('bumpnav', 1);
   r.onupgradeneeded = () => r.result.createObjectStore('tiles', { keyPath: 'k' }); r.onsuccess = () => res(r.result); r.onerror = () => res(null); } catch (e) { res(null); } });
@@ -75,57 +77,87 @@ async function overpass(q, endpoints) {
   throw new Error('道路データのサーバーが全部つながらなかった（' + errs.join(' / ') + '）。少し時間をおいてもう一回押して');
 }
 async function fetchRoads(areaBoxes, corridorBox, endpoints) {
-  const need = new Set(); for (const b of areaBoxes) for (const k of tilesFor(b, 'a')) need.add(k);
+  const AK = OPT.mode === 'bike' || OPT.mode === 'walk' ? 'w' : 'a';
+  const need = new Set(); for (const b of areaBoxes) for (const k of tilesFor(b, AK)) need.add(k);
   if (corridorBox) for (const k of tilesFor(corridorBox, 'm')) need.add(k);
-  const have = new Map(), haveR = new Map(), miss = [];
-  for (const k of need) { const v = await idbGet(CACHE_V + k); if (v && Date.now() - v.t < MAXAGE) { have.set(k, v.w); haveR.set(k, v.r || []); } else miss.push(k); }
+  const have = new Map(), haveR = new Map(), haveB = new Map(), miss = [];
+  for (const k of need) { const v = await idbGet(CACHE_V + k); if (v && Date.now() - v.t < MAXAGE) { have.set(k, v.w); haveR.set(k, v.r || []); haveB.set(k, v.b || []); } else miss.push(k); }
   for (let i = 0; i < miss.length; i += 10) {
     const part = miss.slice(i, i + 10);
     say(`道路データを取得中（${Math.min(i + 10, miss.length)}/${miss.length}区画・キャッシュ済み${have.size}区画）`, 5 + Math.round(15 * i / Math.max(1, miss.length)));
-    const qs = part.map(k => `way["highway"~"^(${k[0] === 'a' ? ALL : MAJOR})$"](${bb(tileBox(k))});`).join('');
+    const qs = part.map(k => `way["highway"~"^(${k[0] === 'a' ? ALL : k[0] === 'w' ? ALLW : MAJOR})$"](${bb(tileBox(k))});`).join('');
+    const bq = part.filter(k => k[0] !== 'm').map(k => `node["barrier"](${bb(tileBox(k))});`).join('');
     const rq = part.map(k => `relation["type"="restriction"](${bb(tileBox(k))});`).join('');
-    const els = await overpass(`[out:json][timeout:90];(${qs});out body geom qt;(${rq});out body qt;`, endpoints);
+    const els = await overpass(`[out:json][timeout:90];(${qs});out body geom qt;(${rq});out body qt;` + (bq ? `(${bq});out body qt;` : ''), endpoints);
+    const perB = new Map(part.map(k => [k, []]));
+    for (const nd of els) { if (nd.type !== 'node' || !nd.tags || !nd.tags.barrier) continue; const t = {}; for (const k of ['barrier','access','motor_vehicle','motorcycle','motorcar','vehicle','bicycle','foot']) if (nd.tags[k] != null) t[k] = nd.tags[k];
+      for (const k of part) { if (k[0] === 'm') continue; const b = tileBox(k); if (nd.lat >= b[0] && nd.lat <= b[2] && nd.lon >= b[1] && nd.lon <= b[3]) perB.get(k).push([nd.id, t]); } }
     const perR = new Map(part.map(k => [k, []]));
     for (const r of els) { if (r.type !== 'relation' || !r.members) continue; const t = r.tags || {};
-      let kind = t['restriction:motorcycle'] || t['restriction:motor_vehicle'] || t.restriction; if (!kind) continue;
-      if (/motorcycle|motorcar|motor_vehicle/.test(t.except || '')) continue;
-      const fr = r.members.find(m => m.role === 'from' && m.type === 'way'), via = r.members.filter(m => m.role === 'via'), to = r.members.find(m => m.role === 'to' && m.type === 'way');
-      if (!fr || !to || via.length !== 1 || via[0].type !== 'node') continue;
-      const rr = [fr.ref, via[0].ref, to.ref, kind.startsWith('only_') ? 1 : 0];
+      const rr = parseRestr(r); if (!rr) continue;
       for (const k of part) perR.get(k).push(rr); }
     const per = new Map(part.map(k => [k, []]));
     for (const w of els) { if (w.type !== 'way' || !w.geometry) continue;
       let s = 90, n = -90, we = 180, e = -180; for (const p of w.geometry) { if (!p) continue; s = Math.min(s, p.lat); n = Math.max(n, p.lat); we = Math.min(we, p.lon); e = Math.max(e, p.lon); }
       const major = new RegExp('^(' + MAJOR + ')$').test((w.tags || {}).highway || '');
-      const t = {}; for (const k of ['highway','oneway','junction','access','motor_vehicle','motorcycle','vehicle','motorroad','area','name','ref','oneway:motorcycle','maxspeed','toll','access:conditional','vehicle:conditional','motor_vehicle:conditional','motorcycle:conditional']) if (w.tags && w.tags[k] != null) t[k] = w.tags[k];
+      const t = {}; for (const k of ['highway','oneway','junction','access','motor_vehicle','motorcycle','motorcar','vehicle','bicycle','foot','motorroad','area','name','ref','oneway:motorcycle','oneway:bicycle','maxspeed','toll','access:conditional','vehicle:conditional','motor_vehicle:conditional','motorcycle:conditional','motorcar:conditional','bicycle:conditional','foot:conditional','ford','service']) if (w.tags && w.tags[k] != null) t[k] = w.tags[k];
       const cw = { id: w.id, n: w.nodes, g: w.geometry.flatMap(p => p ? [+p.lat.toFixed(7), +p.lon.toFixed(7)] : [NaN, NaN]), t };
-      for (const k of part) { if (k[0] === 'm' && !major) continue; const b = tileBox(k); if (n < b[0] || s > b[2] || e < b[1] || we > b[3]) continue; per.get(k).push(cw); } }
-    for (const [k, w] of per) { have.set(k, w); await idbPut({ k: CACHE_V + k, t: Date.now(), w, r: perR.get(k) }); haveR.set(k, perR.get(k)); }
+      const walky = WALKWAYS.has((w.tags || {}).highway);
+      for (const k of part) { if (k[0] === 'm' && !major) continue; if (k[0] === 'a' && walky) continue; const b = tileBox(k); if (n < b[0] || s > b[2] || e < b[1] || we > b[3]) continue; per.get(k).push(cw); } }
+    for (const [k, w] of per) { have.set(k, w); await idbPut({ k: CACHE_V + k, t: Date.now(), w, r: perR.get(k), b: perB.get(k) }); haveR.set(k, perR.get(k)); haveB.set(k, perB.get(k)); }
   }
   const els = [];
   for (const w of have.values()) for (const cw of w) els.push({ type: 'way', id: cw.id, nodes: cw.n, tags: cw.t, geometry: Array.from({ length: cw.g.length / 2 }, (_, i) => isNaN(cw.g[2*i]) ? null : { lat: cw.g[2*i], lon: cw.g[2*i+1] }) });
+  const bs = new Set(); for (const b of haveB.values()) for (const [id, t] of (b || [])) { if (bs.has(id)) continue; bs.add(id); els.push({ type: 'barrier', id, t }); }
   const rs = new Set(); for (const r of haveR.values()) for (const x of (r || [])) { const key = x.join(','); if (rs.has(key)) continue; rs.add(key); els.push({ type: 'restr', r: x }); }
   return els;
 }
 
 
 /* ---------- グラフ ---------- */
-// バイク（125cc）で通れる道だけ：高速・自動車専用道路・歩行者用・私道・時間規制のある道は使わない
-function drivable(t) {
-  if (!DRIVE.has(t.highway)) return false;
-  if (t.motorroad === 'yes' || t.area === 'yes') return false;
-  if (t.oneway === 'reversible' || t.oneway === 'alternating') return false;
-  if (OPT.avoidToll && t.toll === 'yes') return false;
-  // 細かい指定ほど優先：motorcycle > motor_vehicle > vehicle > access
-  for (const k of ['motorcycle', 'motor_vehicle', 'vehicle', 'access']) { const v = t[k]; if (v == null) continue; if (NO.has(v)) return false; if (YES.has(v)) break; }
-  // 時間帯で通れなくなる道（歩行者天国・スクールゾーン等）は避ける
-  for (const k of ['motorcycle:conditional', 'motor_vehicle:conditional', 'vehicle:conditional', 'access:conditional']) if (/^\s*no\b/.test(t[k] || '')) return false;
+// 乗り物ごとに通れる道を決める
+//  moto＝バイク125cc（原付二種）：高速・自動車専用道路は×　car＝車・バイク126cc以上：自動車専用道路も○（高速本線は使わない）
+//  bike＝自転車：自動車専用道路・高速は×、自転車道・自転車OKの歩道は○　walk＝徒歩：歩道・階段・小道も○、一方通行は関係なし
+const MKEYS = { moto: ['motorcycle', 'motor_vehicle', 'vehicle', 'access'], car: ['motorcar', 'motor_vehicle', 'vehicle', 'access'], bike: ['bicycle', 'vehicle', 'access'], walk: ['foot', 'access'] };
+function drivable(t, mode = OPT.mode) {
+  const hw = t.highway; if (!hw) return false;
+  if (t.area === 'yes' || t.ford === 'yes') return false;
+  if (t.oneway === 'reversible' || t.oneway === 'alternating') return mode === 'walk';
+  if (mode === 'moto' || mode === 'car') {
+    if (!DRIVE.has(hw)) return false;
+    if (t.motorroad === 'yes' && mode === 'moto') return false;
+    if (OPT.avoidToll && t.toll === 'yes') return false;
+  } else if (mode === 'bike') {
+    if (t.motorroad === 'yes') return false;
+    if (!DRIVE.has(hw) && !['cycleway', 'path', 'footway', 'pedestrian', 'service', 'track'].includes(hw)) return false;
+    if (['path', 'footway', 'pedestrian', 'track'].includes(hw) && !YES.has(t.bicycle)) return false;
+    if (hw === 'service' && /parking_aisle|drive-through/.test(t.service || '')) return false;
+  } else {
+    if (t.motorroad === 'yes') return false;
+    if (!DRIVE.has(hw) && !WALKWAYS.has(hw)) return false;
+  }
+  for (const k of MKEYS[mode]) { const v = t[k]; if (v == null) continue; if (NO.has(v)) return false; if (YES.has(v)) break; }
+  for (const k of MKEYS[mode]) if (/^\s*no\b/.test(t[k + ':conditional'] || '')) return false;
   return true;
 }
-const DEFSPD = { trunk: 50, trunk_link: 40, primary: 50, primary_link: 40, secondary: 40, secondary_link: 35, tertiary: 40, tertiary_link: 30, unclassified: 30, residential: 25, living_street: 15 };
+// 車止め・ゲートなどで通れない点
+const BLOCK_MOTOR = new Set(['bollard', 'block', 'chain', 'jersey_barrier', 'log', 'kissing_gate', 'stile', 'turnstile', 'full-height_turnstile', 'cycle_barrier', 'motorcycle_barrier', 'sump_buster', 'bus_trap', 'debris', 'barrier_board', 'planter', 'rope', 'spikes', 'gate', 'lift_gate', 'swing_gate', 'sliding_gate', 'wedge']);
+const BLOCK_BIKE = new Set(['stile', 'turnstile', 'full-height_turnstile', 'kissing_gate', 'log', 'debris', 'barrier_board', 'jersey_barrier']);
+function blocks(t, mode = OPT.mode) {
+  for (const k of MKEYS[mode]) { const v = t[k]; if (v == null) continue; if (NO.has(v)) return true; if (YES.has(v)) return false; }
+  if (mode === 'walk') return false;
+  return (mode === 'bike' ? BLOCK_BIKE : BLOCK_MOTOR).has(t.barrier);
+}
+// 乗り物ごとの実際に出る平均の速さ（信号・混雑込み）
+function modeKmh(mode, base) { return mode === 'walk' ? 4.5 : mode === 'bike' ? Math.min(16, base * 0.55 + 3) : mode === 'car' ? base * 0.76 : base * 0.82; }
+const TURN_SEC = { moto: [12, 7, 2, 20], car: [15, 8, 3, 28], bike: [10, 4, 2, 8], walk: [3, 2, 1, 4] };  // 右折・左折・交差点通過・Uターン
+const DEFSPD = { footway: 4, path: 8, steps: 2, pedestrian: 6, track: 10, cycleway: 15, service: 15, trunk: 50, trunk_link: 40, primary: 50, primary_link: 40, secondary: 40, secondary_link: 35, tertiary: 40, tertiary_link: 30, unclassified: 30, residential: 25, living_street: 15 };
+// 道の種類ごとの基準の速さ（km/h）
 function speedOf(t) { const m = parseInt(t.maxspeed, 10); return { lim: m > 0 && m < 130 ? m : 0, kmh: Math.min(m > 0 ? m : 60, DEFSPD[t.highway] || 30) }; }
-function dirOf(t) {
-  if (t['oneway:motorcycle'] === 'no') return 0;
+function dirOf(t, mode = OPT.mode) {
+  if (mode === 'walk') return 0;
+  if (mode === 'moto' && t['oneway:motorcycle'] === 'no') return 0;
+  if (mode === 'bike' && t['oneway:bicycle'] === 'no') return 0;
   const o = t.oneway;
   if (o === 'yes' || o === 'true' || o === '1') return 1;
   if (o === '-1') return -1;
@@ -137,13 +169,16 @@ const CLS = { trunk: 0, trunk_link: 0, primary: 0, primary_link: 0, secondary: 0
 function buildGraph(elements) {
   const coord = new Map(), nbr = new Map(), seg = new Map(), names = new Map(), cls = new Map(), seen = new Set(), segWay = new Map(), segSpd = new Map(), restr = [];
   const addN = (a, b) => { let s = nbr.get(a); if (!s) nbr.set(a, s = new Set()); s.add(b); };
+  const blocked = new Set(); for (const w of elements) if ((w.type === 'barrier' && blocks(w.t)) || (w.type === 'node' && w.tags && w.tags.barrier && blocks(w.tags))) blocked.add(w.id);
+  let nBlockedSeg = 0;
   for (const w of elements) {
-    if (w.type === 'restr') { if (!OPT.noRestr) restr.push(w.r); continue; }
+    if (w.type === 'restr') { if (!OPT.noRestr && (w.r[4] == null ? OPT.mode !== 'walk' : w.r[4] & MODE_BIT[OPT.mode])) restr.push(w.r); continue; }
     if (w.type !== 'way' || !w.geometry || seen.has(w.id)) continue; seen.add(w.id);
     const t = w.tags || {}; if (!drivable(t)) continue;
     const d = dirOf(t), nm = t.name || t.ref || '', c = CLS[t.highway] ?? 3, sp = speedOf(t), dst = /destination/.test((t.access || '') + (t.motor_vehicle || '') + (t.vehicle || ''));
     for (let i = 0; i + 1 < w.nodes.length; i++) {
       const a = w.nodes[i], b = w.nodes[i+1]; if (a === b || !w.geometry[i] || !w.geometry[i+1]) continue;
+      if (blocked.has(a) || blocked.has(b)) { nBlockedSeg++; continue; }
       coord.set(a, [w.geometry[i].lat, w.geometry[i].lon]); coord.set(b, [w.geometry[i+1].lat, w.geometry[i+1].lon]);
       addN(a, b); addN(b, a);
       if (d >= 0) seg.set(a + '>' + b, 1);
@@ -151,6 +186,21 @@ function buildGraph(elements) {
       names.set(a + '>' + b, nm); names.set(b + '>' + a, nm); cls.set(a + '>' + b, dst ? 4 : c); cls.set(b + '>' + a, dst ? 4 : c);
       segWay.set(a + '>' + b, w.id); segWay.set(b + '>' + a, w.id); segSpd.set(a + '>' + b, sp); segSpd.set(b + '>' + a, sp);
     }
+  }
+  // 短い行き止まり（300m以下）は使わない：出入りするだけのUターンや私有地の奥を避ける
+  let nPruned = 0;
+  if (OPT.deadEnd === 'avoid') {
+    const keep = n => { const c = coord.get(n); return OPT.keep.some(k => hav(k[0], k[1], c[0], c[1]) < 120); };
+    for (let pass = 0; pass < 3; pass++) {
+      const leaves = []; for (const [n, st] of nbr) if (st.size === 1) leaves.push(n);
+      for (const lf of leaves) { if (!nbr.has(lf) || nbr.get(lf).size !== 1) continue;
+        const chain = [lf]; let prev = lf, cur = [...nbr.get(lf)][0], L = 0, ok = true;
+        while (true) { const a = coord.get(prev), b = coord.get(cur); L += hav(a[0], a[1], b[0], b[1]); if (L > 300) { ok = false; break; }
+          const st = nbr.get(cur); if (!st || st.size !== 2) break; chain.push(cur); let nx = null; for (const x of st) if (x !== prev) nx = x; if (nx === null || nx === lf) { ok = false; break; } prev = cur; cur = nx; }
+        if (!ok || chain.some(keep)) continue;
+        for (const n of chain) { for (const x of nbr.get(n) || []) { const st = nbr.get(x); if (st) st.delete(n); seg.delete(n + '>' + x); seg.delete(x + '>' + n); } nbr.delete(n); nPruned++; } }
+    }
+    for (const [n, st] of nbr) if (!st.size) nbr.delete(n);
   }
   const inter = new Set(); for (const [n, s] of nbr) if (s.size !== 2) inter.add(n);
   for (const r of restr) if (nbr.has(r[1])) inter.add(r[1]);  // 規制のある交差点で道を区切る
@@ -165,7 +215,7 @@ function buildGraph(elements) {
   }
   const idx = new Map(), lat = [], lon = [];
   const nid = o => { let i = idx.get(o); if (i === undefined) { i = lat.length; idx.set(o, i); const c = coord.get(o); lat.push(c[0]); lon.push(c[1]); } return i; };
-  const E = { u: [], v: [], len: [], g0: [], gn: [], name: [], chain: [], cls: [], w0: [], w1: [], sec: [], lim: [] }, gl = [];
+  const E = { u: [], v: [], len: [], g0: [], gn: [], name: [], chain: [], cls: [], w0: [], w1: [], sec: [], lim: [], kmh: [], nodes: [] }, gl = [];
   chains.forEach((ch, ci) => {
     let L = 0; for (let i = 0; i + 1 < ch.length; i++) { const a = coord.get(ch[i]), b = coord.get(ch[i+1]); L += hav(a[0], a[1], b[0], b[1]); }
     let fwd = true, bwd = true;
@@ -174,19 +224,19 @@ function buildGraph(elements) {
     const put = (arr) => { E.u.push(nid(arr[0])); E.v.push(nid(arr[arr.length-1])); E.len.push(Math.max(L, 0.5)); E.g0.push(gl.length/2); E.gn.push(arr.length);
       for (const o of arr) { const cc = coord.get(o); gl.push(cc[0], cc[1]); } E.name.push(nm); E.chain.push(ci); E.cls.push(c);
       E.w0.push(segWay.get(arr[0] + '>' + arr[1]) || 0); E.w1.push(segWay.get(arr[arr.length-2] + '>' + arr[arr.length-1]) || 0);
-      let sec = 0, lim = 0; for (let i = 0; i + 1 < arr.length; i++) { const a = coord.get(arr[i]), b = coord.get(arr[i+1]), sp = segSpd.get(arr[i] + '>' + arr[i+1]) || { kmh: 30, lim: 0 };
-        sec += hav(a[0], a[1], b[0], b[1]) / (sp.kmh * 0.78 / 3.6); if (!lim) lim = sp.lim; } E.sec.push(sec); E.lim.push(lim); };
+      let sec = 0, lim = 0, len = 0, kk = 0; for (let i = 0; i + 1 < arr.length; i++) { const a = coord.get(arr[i]), b = coord.get(arr[i+1]), sp = segSpd.get(arr[i] + '>' + arr[i+1]) || { kmh: 30, lim: 0 };
+        const dd = hav(a[0], a[1], b[0], b[1]); sec += dd / (modeKmh(OPT.mode, sp.kmh) / 3.6); len += dd; kk += dd * sp.kmh; if (!lim) lim = sp.lim; } E.sec.push(sec); E.lim.push(lim); E.kmh.push(len ? kk / len : 30); if (OPT.debug) E.nodes.push(arr.slice()); };
     if (fwd) put(ch); if (bwd) put(ch.slice().reverse());
   });
   const g = { n: lat.length, lat: Float64Array.from(lat), lon: Float64Array.from(lon), m: E.u.length,
     eu: Int32Array.from(E.u), ev: Int32Array.from(E.v), elen: Float64Array.from(E.len), g0: Int32Array.from(E.g0), gn: Int32Array.from(E.gn),
     geo: Float64Array.from(gl), ename: E.name, echain: Int32Array.from(E.chain), ecls: Uint8Array.from(E.cls),
-    ew0: Float64Array.from(E.w0), ew1: Float64Array.from(E.w1), esec: Float32Array.from(E.sec), elim: Uint8Array.from(E.lim) };
-  g.osm = new Float64Array(g.n); for (const [o, i] of idx) g.osm[i] = +o;
+    ew0: Float64Array.from(E.w0), ew1: Float64Array.from(E.w1), esec: Float32Array.from(E.sec), elim: Uint8Array.from(E.lim), ekmh: Float32Array.from(E.kmh) };
+  g.osm = new Float64Array(g.n); for (const [o, i] of idx) g.osm[i] = +o; if (OPT.debug) g.enodes = E.nodes;
   // 右左折禁止・指定方向のみ（from道 → via交差点 → to道）
   g.rno = new Map(); g.ronly = new Map();
   for (const [f, v, t, only] of restr) { const k = f + '|' + v; const M = only ? g.ronly : g.rno; let s = M.get(k); if (!s) M.set(k, s = new Set()); s.add(t); }
-  g.nRestr = restr.length;
+  g.nRestr = restr.length; g.nBlocked = nBlockedSeg; g.nPruned = nPruned;
   keepSCC(g);
   // 道の向き（入口・出口）と、逆向きの相方
   g.sB = new Float32Array(g.m); g.eB = new Float32Array(g.m); g.twin = new Int32Array(g.m).fill(-1);
@@ -426,12 +476,14 @@ function routeFromEdges(g, es) {
   }
   man.push({ i: pts.length - 1, d: L, type: 'arrive', angle: 0, name: '' });
   // 所要時間：道ごとの速さ（制限速度・道の種類）＋交差点・曲がりの待ち
-  let sec = 0; const lims = [];
+  let sec = 0; const lims = [], secs = { moto: 0, car: 0, bike: 0, walk: 0 };
   for (let k = 0; k < es.length; k++) { const e = es[k]; sec += g.esec ? g.esec[e] : g.elen[e] / 4.7;
+    const base = g.ekmh ? g.ekmh[e] : 30; for (const md in secs) secs[md] += g.elen[e] / (modeKmh(md, base) / 3.6);
     if (k) { const t = Math.abs(rel(g.sB[e], g.eB[es[k-1]])), right = rel(g.sB[e], g.eB[es[k-1]]) > 0;
-      sec += g.twin[es[k-1]] === e ? 25 : t >= 48 ? (right ? 14 : 8) : (g.odeg[g.eu[e]] >= 2 ? 3 : 0); }
+      const ti = g.twin[es[k-1]] === e ? 3 : t >= 48 ? (right ? 0 : 1) : (g.odeg[g.eu[e]] >= 2 ? 2 : -1);
+      if (ti >= 0) { sec += TURN_SEC[OPT.mode][ti]; for (const md in secs) secs[md] += TURN_SEC[md][ti]; } }
     const lm = g.elim ? g.elim[e] : 0, d0 = cum[estart[k]] || 0; if (!lims.length || lims[lims.length-1][1] !== lm) lims.push([d0, lm]); }
-  return { pts, cum, man, L, es, estart, sec, lims };
+  return { pts, cum, man, L, es, estart, sec, lims, secs };
 }
 function cellsAlong(pts, R) { const s = new Set(); for (let i = 0; i < pts.length; i++) { const [a, b] = pts[i];
   const sm = [[a, b]]; if (i + 1 < pts.length) { const [c, d] = pts[i+1], L = hav(a, b, c, d), k = Math.ceil(L / 10); for (let j = 1; j < k; j++) sm.push([a + (c-a)*j/k, b + (d-b)*j/k]); }
@@ -442,7 +494,7 @@ function cellsAlong(pts, R) { const s = new Set(); for (let i = 0; i < pts.lengt
 function bboxAround2(lat, lon, m) { return bboxAround(lat, lon, m); }
 async function plan(p) {
   let { start, goal, center, budgetKm, painted, fog, unknownIsFog, radiusM } = p;
-  OPT.avoidToll = p.avoidToll !== false; OPT.noRestr = !!p._noRestr;
+  OPT.avoidToll = p.avoidToll !== false; OPT.noRestr = !!p._noRestr; OPT.mode = ['moto', 'car', 'bike', 'walk'].includes(p.mode) ? p.mode : 'moto'; OPT.deadEnd = p.deadEnd === 'ok' ? 'ok' : 'avoid'; OPT.keep = [start, goal, ...(p.via || [])].filter(Boolean); OPT.debug = !!p._debug;
   // 指で描いた範囲：その中の霧マスだけを狙う
   const area = Array.isArray(p.area) && p.area.length >= 3 ? p.area.filter(q => Array.isArray(q) && isFinite(q[0]) && isFinite(q[1])).slice(0, 2000) : null;
   const inArea = area ? (la, lo) => { let c = false; for (let i = 0, j = area.length - 1; i < area.length; j = i++) { const [yi, xi] = area[i], [yj, xj] = area[j];
@@ -457,7 +509,7 @@ async function plan(p) {
   const viaPts = (p.via || []).filter(Boolean);
   const commute = hav(start[0], start[1], center[0], center[1]) + hav(center[0], center[1], goal[0], goal[1]);
   if (commute > 60000) throw new Error(area ? '出発地と描いた範囲が離れすぎ（片道30km以上）' : '出発地とエリアが離れすぎ（片道30km以上）。十字をもっと近くに合わせて');
-  const areaKm = Math.max(4, budgetKm - commute/1000 * 1.15);
+  const areaKm = Math.max(OPT.mode === 'walk' ? 1 : OPT.mode === 'bike' ? 2.5 : 4, budgetKm - commute/1000 * 1.15);
   const estCells = areaKm * 1000 / 140 / Math.max(0.6, PROF.cover), estR = Math.sqrt(estCells * 15000 / Math.PI);
   const fetchR = radiusM || Math.min(3800, Math.max(800, estR * 2 + 400));
   const areaBox = bboxAround(center[0], center[1], fetchR);
@@ -526,7 +578,7 @@ async function plan(p) {
   const skipped = pool.slice(0, fin.k).map(x => x[1]).filter(c => !tset.has(c) && !along.has(c));
   let turns = 0, uturns = 0; for (const m of R.man) { if (m.type === 'arrive') continue; turns++; if (m.type === 'uturn' || m.type === 'deadend') uturns++; }
   ROUTE = { es: R.es, estart: R.estart, cum: R.cum };
-  return { pts: R.pts, cum: R.cum, man: R.man, km: R.L / 1000, sec: R.sec, lims: R.lims, nRestr: G.nRestr || 0, area: !!area, targets: fin.tg, hit, paintNew: newFog + newUnknown, newFog, newUnknown, poolSize: pool.length,
+  return { pts: R.pts, cum: R.cum, man: R.man, km: R.L / 1000, sec: R.sec, secs: R.secs, travel: OPT.mode, lims: R.lims, nRestr: G.nRestr || 0, nBlocked: G.nBlocked || 0, nPruned: G.nPruned || 0, area: !!area, targets: fin.tg, hit, paintNew: newFog + newUnknown, newFog, newUnknown, poolSize: pool.length,
     unreach, skipped, tooShort, minKm: tooShort ? R.L / 1000 : null, turns, uturns, rPaint: R_PAINT,
     seg: [first >= 0 ? R.cum[first] / 1000 : 0, lastI >= 0 ? R.cum[lastI] / 1000 : R.L / 1000], mode: fin.mode };
 }
@@ -688,5 +740,18 @@ onmessage = async (ev) => {
     postMessage({ id, type: 'done', result });
   } catch (e) { postMessage({ id, type: 'error', message: e.message || String(e) }); }
 };
-function restrEls(els) { const out = []; for (const r of els) { if (r.type !== 'relation' || !r.members || (r.tags || {}).type !== 'restriction') continue; const t = r.tags; const kind = t['restriction:motorcycle'] || t['restriction:motor_vehicle'] || t.restriction; if (!kind || /motorcycle|motorcar|motor_vehicle/.test(t.except || '')) continue; const fr = r.members.find(m => m.role === 'from' && m.type === 'way'), via = r.members.filter(m => m.role === 'via'), to = r.members.find(m => m.role === 'to' && m.type === 'way'); if (!fr || !to || via.length !== 1 || via[0].type !== 'node') continue; out.push({ type: 'restr', r: [fr.ref, via[0].ref, to.ref, kind.startsWith('only_') ? 1 : 0] }); } return out; }
-if (typeof module !== 'undefined') module.exports = { _banned: banned, _restrEls: restrEls, plan, reroute, rejoin, detourLine, _i: () => ({ turnCost, G, ROUTE, buildGraph, edgeCells, setTargets, construct, improve, expand, routeFromEdges, makeProfile, cellsAlong, setProf: p => { PROF = p; }, setR: r => { R_PAINT = r; } }) };
+// 右左折禁止などの規制を [来た道, 交差点, 行く道, 指定方向のみ, 対象の乗り物(1=バイク 2=車 4=自転車)] にする
+function parseRestr(r) {
+  const t = r.tags || {}; if (t.type !== 'restriction') return null;
+  const fr = r.members.find(m => m.role === 'from' && m.type === 'way'), via = r.members.filter(m => m.role === 'via'), to = r.members.find(m => m.role === 'to' && m.type === 'way');
+  if (!fr || !to || via.length !== 1 || via[0].type !== 'node') return null;
+  const ex = t.except || ''; let mask = 0, only = 0;
+  const M = [[1, ['restriction:motorcycle', 'restriction:motor_vehicle', 'restriction:vehicle'], /motorcycle|motor_vehicle/], [2, ['restriction:motorcar', 'restriction:motor_vehicle', 'restriction:vehicle'], /motorcar|motor_vehicle/], [4, ['restriction:bicycle', 'restriction:vehicle'], /bicycle/]];
+  for (const [bit, keys, rx] of M) { let kind = null; for (const k of keys) if (t[k]) { kind = t[k]; break; }
+    if (!kind) kind = t.restriction;
+    if (!kind || rx.test(ex)) continue; mask |= bit; if (kind.startsWith('only_')) only = 1; }
+  return mask ? [fr.ref, via[0].ref, to.ref, only, mask] : null;
+}
+const MODE_BIT = { moto: 1, car: 2, bike: 4, walk: 0 };
+function restrEls(els) { const out = []; for (const r of els) { if (r.type !== 'relation' || !r.members) continue; const rr = parseRestr(r); if (rr) out.push({ type: 'restr', r: rr }); } return out; }
+if (typeof module !== 'undefined') module.exports = { _banned: banned, _restrEls: restrEls, plan, reroute, rejoin, detourLine, _i: () => ({ turnCost, G, ROUTE, buildGraph, edgeCells, setTargets, construct, improve, expand, routeFromEdges, makeProfile, cellsAlong, setOpt: o => Object.assign(OPT, o), setProf: p => { PROF = p; }, setR: r => { R_PAINT = r; } }) };

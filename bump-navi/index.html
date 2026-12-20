@@ -57,7 +57,10 @@ body.edit #sheet,body.edit #est,body.edit #cross,body.edit #banner{display:none!
 </style>
 <div id="cross"></div>
 <div id="est">ここを中心に塗る</div>
-<div id="draw" aria-label="範囲を描く"><canvas id="drawC"></canvas><div id="drawBar"><b id="drawMsg">塗りたい所を指でぐるっと囲む</b><div class="seg" id="sDrawMode"><button data-v="free">自由に囲む</button><button data-v="circle">円で囲む</button></div><div class="row"><button class="sm" id="bDrawCancel">やめる</button></div></div></div>
+<div id="draw" aria-label="範囲を描く"><canvas id="drawC"></canvas>
+  <div id="drawBar"><button id="bDrawCancel" class="dx" aria-label="やめる"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button><div class="dt"><b id="drawMsg">塗りたい所を指でぐるっと囲む</b><small id="drawSub">指を離すと範囲が決まる</small></div></div>
+  <div id="drawTools"><div class="seg" id="sDrawMode"><button data-v="free">自由に囲む</button><button data-v="circle">円で囲む</button></div><button id="bDrawPan" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M8 13V5.5a1.5 1.5 0 0 1 3 0V12M11 11V4a1.5 1.5 0 0 1 3 0v7M14 11V5.5a1.5 1.5 0 0 1 3 0V13M17 9.5a1.5 1.5 0 0 1 3 0V15a6 6 0 0 1-6 6h-1.5a6 6 0 0 1-4.9-2.6L4.4 14a1.5 1.5 0 0 1 2.4-1.8L8 13.5"/></svg><span>地図を動かす</span></button></div>
+</div>
 <div id="spd" aria-label="速度"><b id="spdV">–</b><span>km/h</span><i id="spdLim" hidden></i></div>
 <div id="legend" aria-label="凡例">
   <span><i style="background:#ff8a1f"></i>今回塗るマス</span>
@@ -174,16 +177,80 @@ details.danger summary{color:var(--red)}
   <button data-tab="menu"><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></svg><span>メニュー</span></button>
 </nav>
 <section id="pStats" class="tabpage" aria-label="制覇率">
-  <div class="phead"><button class="pback" data-back="stats" aria-label="地図に戻る"><svg viewBox="0 0 24 24"><path d="M15 4l-8 8 8 8"/></svg></button><h2>制覇率</h2></div>
+  <div class="phead"><button class="pback" data-back="stats" aria-label="地図に戻る"><svg viewBox="0 0 24 24"><path d="M15 4l-8 8 8 8"/></svg></button><h2>制覇率</h2><button class="sm" id="bChoro">地図で色分け</button></div>
   <div class="pbody">
-    <div id="stCenter" class="stcard"></div>
+    <div id="stHero" class="sthero"><p>読み込み中…</p></div>
+    <div id="stTot" class="sttot"></div>
+    <h3 class="sth">府県</h3>
+    <div id="stPref" class="stpref"></div>
+    <h3 class="sth">次に狙うなら</h3>
+    <div id="stNext" class="stnext"></div>
+    <h3 class="sth">市区町村ランキング</h3>
     <div class="seg" id="sPref"><button data-v="all">全部</button><button data-v="京都府">京都</button><button data-v="大阪府">大阪</button><button data-v="兵庫県">兵庫</button><button data-v="奈良県">奈良</button></div>
     <div class="seg" id="sSort" style="margin-top:8px"><button data-v="pct">高い順</button><button data-v="low">低い順</button><button data-v="name">名前順</button></div>
-    <div id="stPref" class="stpref"></div>
-    <div id="stList" class="stlist"><p>読み込み中…</p></div>
-    <p class="note">％＝その市区町村にある全部のマスのうち塗ったマスの割合（山や川など道がない所も分母に入る）。市区町村の境界：国土数値情報（行政区域データ）を加工したもの（japan-topography）を簡略化。</p>
+    <div id="stList" class="stlist"></div>
+    <p class="note">％＝その市区町村にある全部のマスのうち塗ったマスの割合（山や川など道がない所も分母に入る）。称号はその市区町村の％で決まる。市区町村の境界：国土数値情報（行政区域データ）を加工したもの（japan-topography）を簡略化。</p>
   </div>
 </section>
+<div id="choroChip" role="status"><span>市区町村を制覇率で色分け中</span><i class="cg"></i><button id="bChoroOff" aria-label="色分けを消す">×</button></div>
+<style>
+/* ===== v3.7 制覇率ページ ===== */
+#pStats .phead #bChoro{flex:none;min-height:38px;padding:0 12px;border-radius:999px;background:#2a1e12;color:#ffb36b;font-weight:700}
+.sthero{background:linear-gradient(160deg,#1f2630,#151a21);border-radius:20px;padding:16px;display:grid;grid-template-columns:132px 1fr;gap:14px;align-items:center;margin-bottom:10px;border:1px solid var(--line)}
+.sthero .rg{position:relative;width:132px;height:132px}
+.sthero .rg svg{width:132px;height:132px;transform:rotate(-90deg)}
+.sthero .rg .in{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center}
+.sthero .rg b{font-size:26px;font-weight:800;font-variant-numeric:tabular-nums;line-height:1.05}
+.sthero .rg small{font-size:11px;color:var(--sub)}
+.sthero .hn{font-size:12px;color:var(--sub)}
+.sthero h3{margin:2px 0 6px;font-size:21px;line-height:1.2}
+.ttl{display:inline-flex;align-items:center;gap:6px;border-radius:999px;padding:3px 10px 3px 6px;font-size:13px;font-weight:800;background:#2a313b}
+.ttl i{width:18px;height:18px;border-radius:50%;display:inline-block;flex:none}
+.sthero .nx{margin-top:8px;font-size:13px;color:#dfe5ec;line-height:1.45}
+.sthero .nx b{color:#ffb36b}
+.sthero .nbar{height:8px;border-radius:4px;background:#2a313b;overflow:hidden;margin-top:6px}
+.sthero .nbar i{display:block;height:100%;border-radius:4px;background:linear-gradient(90deg,#ff8a1f,#ffd166)}
+.sthero .acts{grid-column:1/-1;display:flex;gap:8px}
+.sthero .acts button{flex:1;min-height:40px;font-size:14px}
+.sttot{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-bottom:6px}
+.sttot div{background:var(--panel2);border-radius:14px;padding:10px;text-align:center}
+.sttot b{display:block;font-size:20px;font-variant-numeric:tabular-nums;line-height:1.15}
+.sttot span{font-size:11px;color:var(--sub)}
+.sth{font-size:15px;margin:16px 0 8px;color:#dfe5ec}
+#pStats .stpref{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:0}
+#pStats .stpref button{display:grid;grid-template-columns:58px 1fr;align-items:center;gap:10px;text-align:left;padding:10px;min-height:80px;border-radius:16px;border:2px solid transparent;background:var(--panel2)}
+#pStats .stpref button[aria-pressed=true]{border-color:var(--blue)}
+#pStats .stpref svg{width:58px;height:58px;transform:rotate(-90deg)}
+#pStats .stpref .pn{font-size:14px;font-weight:700;display:block}
+#pStats .stpref .pp{font-size:19px;font-weight:800;display:block;color:#ffb36b;font-variant-numeric:tabular-nums}
+#pStats .stpref .pc{font-size:11px;color:var(--sub)}
+.stnext{display:flex;flex-direction:column;gap:8px}
+.stnext button{display:grid;grid-template-columns:40px 1fr auto;align-items:center;gap:10px;text-align:left;padding:10px 12px;min-height:62px;border-radius:14px;background:var(--panel2)}
+.stnext .ic{width:40px;height:40px;border-radius:12px;display:grid;place-items:center;background:#2a1e12;color:#ffb36b;font-weight:800;font-size:13px}
+.stnext .tx b{display:block;font-size:15px}
+.stnext .tx span{font-size:12px;color:var(--sub)}
+.stnext .go{font-size:13px;color:#8fb0ff;font-weight:700}
+.stlist{margin-top:10px}
+#pStats .stlist .r{display:grid;grid-template-columns:34px 1fr auto;gap:2px 10px;align-items:center;width:100%;text-align:left;background:transparent;border-radius:0;border-bottom:1px solid var(--line);padding:10px 2px;min-height:62px}
+#pStats .stlist .r .rk{grid-row:span 2;width:30px;height:30px;border-radius:50%;display:grid;place-items:center;font-size:13px;font-weight:800;background:#2a313b;color:#cfd6df}
+#pStats .stlist .r .rk.m1{background:linear-gradient(135deg,#ffe27a,#d4a017);color:#3a2a00}
+#pStats .stlist .r .rk.m2{background:linear-gradient(135deg,#f1f4f8,#a8b2bf);color:#222}
+#pStats .stlist .r .rk.m3{background:linear-gradient(135deg,#f0b27a,#b5651d);color:#2a1200}
+#pStats .stlist .r.ward{padding-left:22px}
+#pStats .stlist .r .nm{font-size:15px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#pStats .stlist .r .nm small{font-weight:500;color:var(--sub);font-size:12px;margin-left:6px}
+#pStats .stlist .r .pv{font-size:16px;font-weight:800;color:#ffb36b;text-align:right;font-variant-numeric:tabular-nums}
+#pStats .stlist .r .bar{grid-column:2/-1;height:6px;background:var(--panel2);border-radius:3px;overflow:hidden}
+#pStats .stlist .r .bar i{display:block;height:100%;border-radius:3px}
+#pStats .stlist .r .sub{grid-column:2/-1;font-size:12px;color:var(--sub);display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+#pStats .stlist .r .sub .ttl{font-size:11px;padding:1px 8px 1px 4px}
+#pStats .stlist .r .sub .ttl i{width:12px;height:12px}
+.stlist .more{width:100%;margin-top:10px;font-size:14px}
+#choroChip{position:fixed;left:50%;transform:translateX(-50%);top:calc(var(--sat) + 70px);z-index:4;background:rgba(17,20,24,.94);border-radius:999px;padding:4px 4px 4px 14px;display:none;align-items:center;gap:8px;font-size:13px;font-weight:700;box-shadow:0 4px 14px rgba(0,0,0,.35);white-space:nowrap}
+body.choro[data-tab=map] #choroChip{display:flex}
+#choroChip .cg{width:60px;height:8px;border-radius:4px;background:linear-gradient(90deg,#8fb0ff,#14b8a6,#22c55e,#f59e0b,#ff8a1f,#e3261c)}
+#choroChip button{min-height:32px;width:32px;padding:0;border-radius:50%}
+</style>
 
 <style>
 #sheet{position:fixed;left:0;right:0;bottom:0;background:var(--panel);border-radius:22px 22px 0 0;padding:14px 16px calc(var(--sab) + 14px);box-shadow:0 -8px 30px rgba(0,0,0,.35);max-height:64vh;overflow:auto}
@@ -299,59 +366,202 @@ body.nav.showspd #spd{display:flex}
 .swatches button[aria-pressed=true]{border-color:#fff;box-shadow:0 0 0 2px var(--blue)}
 input[type=range]#fogAlpha{width:100%}
 </style>
-<section id="sheet" aria-label="操作パネル">
+<style>
+/* ===== v3.7 ルート作成パネル（引き出し式） ===== */
+#sheet{transition:opacity .22s;padding:0 16px 14px;overscroll-behavior:contain;max-height:min(58dvh,calc(100dvh - var(--tabH) - var(--sat) - 110px));overflow-y:auto;-webkit-overflow-scrolling:touch}
+#cross{top:var(--crossY,36%)}
+#est{top:calc(var(--crossY,36%) + 30px)}
+body.mapbusy:not(.nav) #sheet{opacity:1;pointer-events:auto}
+#grab{position:sticky;top:0;z-index:2;height:24px;margin:0 -16px 2px;display:flex;align-items:center;justify-content:center;background:var(--panel);cursor:grab;touch-action:none}
+#grab i{width:42px;height:5px;border-radius:3px;background:#4a5361}
+body.nav #grab{display:none}
+body:not(.nav) #bView{display:none}
+body[data-tab=plan]:not(.nav) #bSpots{display:none}
+.acbtn button{background:#2a313b}
+#sheet .op{display:block}
+#sheet.peek .op{display:none}
+#sheet.peek{overflow:hidden}
+.pk{display:flex;align-items:center;gap:12px;padding:2px 0 10px}
+#peek{display:none}
+#sheet.peek #peek{display:flex}
+.pkt{flex:1;display:flex;flex-direction:column;min-width:0}
+.pkt b{font-size:17px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pkt span{font-size:13px;color:var(--sub);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pk>button{flex:none;min-height:48px;padding:0 18px;border-radius:999px}
+.shh{font-size:20px;margin:2px 0 10px;line-height:1.2}
+#sheet p{margin:4px 0}
+/* 塗る場所の決め方：3枚のカード */
+.amodes{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.amodes button{min-height:96px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;padding:8px 4px;border-radius:16px;border:2px solid transparent;text-align:center;background:var(--panel2)}
+.amodes svg{width:30px;height:30px;fill:none;stroke:#cdd5df;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round;margin-bottom:2px}
+.amodes b{font-size:14px;line-height:1.2}
+.amodes small{font-size:11px;color:var(--sub);line-height:1.25}
+.amodes button[aria-checked=true]{border-color:var(--paint);background:#2a1e12}
+.amodes button[aria-checked=true] svg{stroke:var(--paint)}
+.acard{display:none;align-items:center;gap:10px;background:var(--panel2);border-radius:14px;padding:10px 12px;margin:10px 0 2px;font-size:14px;color:#dfe5ec;flex-wrap:wrap}
+.acard svg{width:22px;height:22px;flex:none;fill:none;stroke:var(--paint);stroke-width:2;stroke-linecap:round}
+.acard>span{flex:1 1 160px;line-height:1.4}
+.acbtn{display:flex;gap:6px;flex:none;margin-left:auto}
+.acbtn button{min-height:38px;padding:0 12px}
+body[data-am=cross] #crossCard,body[data-am=draw] #areaCard,body[data-am=suggest] #sugCard{display:flex}
+/* 乗り物 */
+.vmodes{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}
+.vmodes button{min-height:70px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;padding:6px 2px;border-radius:14px;border:2px solid transparent}
+.vmodes svg{width:26px;height:26px;fill:none;stroke:#cdd5df;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.vmodes b{font-size:13px}
+.vmodes small{font-size:10px;color:var(--sub);white-space:nowrap}
+.vmodes button[aria-checked=true]{border-color:var(--blue);background:#14213d}
+.vmodes button[aria-checked=true] svg{stroke:#8fb0ff}
+/* 出発とゴール */
+.sg{background:var(--panel2);border-radius:14px;padding:4px 10px;position:relative}
+.sgr{display:grid;grid-template-columns:14px 52px 1fr;align-items:center;gap:8px;padding:5px 0}
+.sgr+.sgr{border-top:1px solid var(--line)}
+.sgr>span{font-size:13px;color:var(--sub);font-weight:700}
+.sg .seg{background:#262c35;padding:3px}
+.sg .seg button{min-height:36px;font-size:13px}
+.dot{width:12px;height:12px;border-radius:50%;display:block}
+.dot.ds{background:#2f6bff;box-shadow:0 0 0 3px rgba(47,107,255,.3)}
+.dot.dg{background:#e3261c;box-shadow:0 0 0 3px rgba(227,38,28,.3)}
+/* 距離 */
+.bud{display:grid;grid-template-columns:52px 1fr 52px;align-items:center;gap:8px;background:var(--panel2);border-radius:14px;padding:6px}
+.bud>button{min-height:46px;height:46px;font-size:24px;font-weight:700;padding:0;border-radius:12px;background:#2a313b}
+.bv{text-align:center;display:flex;flex-direction:column;line-height:1.15}
+.bv b{font-size:28px;font-variant-numeric:tabular-nums}
+.bv b small{font-size:14px;margin-left:3px;color:var(--sub)}
+.bv>span{font-size:12px;color:var(--sub)}
+#budget{margin-top:4px}
+body[data-am=draw].hasarea #budRow{display:none}
+/* 作るボタンはいつも見える位置に */
+.gobar{position:sticky;bottom:-14px;margin:12px -16px 0;padding:10px 16px 14px;background:linear-gradient(rgba(17,20,24,0),var(--panel) 30%);z-index:1}
+button.big{width:100%;min-height:54px;font-size:17px;border-radius:16px}
+.lnks{display:flex;gap:8px;margin-top:4px}
+.lnks button{flex:1;display:flex;align-items:center;justify-content:center;gap:6px;min-height:42px;font-size:13px;background:transparent;border:1px solid var(--line);color:#cfd6df}
+.lnks svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+#dataNote{text-align:center;margin-top:8px}
+/* 結果 */
+.rhead{padding-bottom:8px}
+.rt{flex:1;display:flex;flex-direction:column;min-width:0}
+.rt b{font-size:26px;line-height:1.1;color:#7ee2a8}
+.rt span{font-size:13px;color:var(--sub)}
+.rhead>button.big{width:auto;flex:none;padding:0 22px}
+#vResult .stats{margin-top:4px}
+.mtimes{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}
+.mtimes button{min-height:58px;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:4px 2px;border-radius:12px;border:2px solid transparent;gap:0}
+.mtimes svg{width:22px;height:22px;fill:none;stroke:#cdd5df;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.mtimes b{font-size:13px;white-space:nowrap}
+.mtimes button[aria-current=true]{border-color:var(--blue);background:#14213d}
+/* 描くモード：パネル・タブ・ボタンを全部しまって地図だけ */
+body.drawing :is(#sheet,#tabs,#fabs,#bSearch,#est,#cross,#legend,#bTopBack,#toastX){display:none!important}
+#draw{background:transparent}
+#draw.pan{pointer-events:none}
+#draw.pan #drawC{pointer-events:none}
+#drawBar{left:10px;right:10px;top:calc(var(--sat) + 10px);flex-direction:row;align-items:center;gap:10px;padding:8px 12px 8px 8px;pointer-events:auto;box-shadow:0 6px 20px rgba(0,0,0,.35)}
+.dx{flex:none;width:44px;height:44px;min-height:44px;padding:0;border-radius:50%;display:grid;place-items:center;background:var(--panel2)}
+.dx svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2.6;stroke-linecap:round}
+.dt{display:flex;flex-direction:column;min-width:0}
+.dt b{font-size:16px}
+.dt small{font-size:12px;color:var(--sub)}
+#drawTools{position:absolute;left:10px;right:10px;bottom:calc(var(--sab) + 14px);display:flex;gap:8px;pointer-events:auto}
+#drawTools .seg{flex:1;background:rgba(17,20,24,.94);box-shadow:0 6px 20px rgba(0,0,0,.35)}
+#bDrawPan{flex:none;display:flex;align-items:center;gap:6px;background:rgba(17,20,24,.94);box-shadow:0 6px 20px rgba(0,0,0,.35);font-size:13px;font-weight:700}
+#bDrawPan svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+#bDrawPan[aria-pressed=true]{background:var(--blue);color:#fff}
+/* 十字と目安：十字モードのときだけ */
+body.plan:not([data-am=cross]) #cross,body.plan:not([data-am=cross]) #est{display:none!important}
+#est{font-size:12px;padding:3px 10px;opacity:.92}
+/* 地図の著作権表示をタブ・パネルに重ねない */
+.maplibregl-ctrl-bottom-right,.maplibregl-ctrl-bottom-left{bottom:var(--mapB,var(--tabH));transition:bottom .25s}
+body.drawing .maplibregl-ctrl-bottom-right{bottom:calc(var(--sab) + 76px)}
+.maplibregl-ctrl-attrib.maplibregl-compact{margin:0 6px 6px 0}
+#spd{bottom:calc(var(--sheetH, 230px) + 14px)}
+body.nav #sheet .stats{margin-top:12px}
+</style>
+<section id="sheet" aria-label="ルートの操作パネル" class="open">
+  <div id="grab" role="button" tabindex="0" aria-label="パネルを開く・閉じる"><i></i></div>
   <div class="view on" id="vPlan">
-    <div id="iosHint" role="note"><span>ホーム画面に追加すると、塗りデータが消えにくくなる（共有ボタン →「ホーム画面に追加」）</span><button id="bIosHint" aria-label="閉じる">×</button></div>
-    <div id="resume"><p id="resumeTxt"></p><div class="row"><button class="pri sm" id="bResume">続きから</button><button class="sm" id="bResumeDrop">破棄</button></div></div>
-    <h1>塗りたい場所に十字を合わせる</h1>
-    <div class="two">
-      <div><div class="lab">出発</div><div class="seg" id="sStart"><button data-v="gps">現在地</button><button data-v="home">家</button></div></div>
-      <div><div class="lab">ゴール</div><div class="seg" id="sGoal"><button data-v="start">出発地</button><button data-v="home">家</button><button data-v="pt" id="goalPtBtn" hidden>ピン</button></div></div>
+    <div class="pk" id="peek">
+      <div class="pkt"><b id="pkTitle">十字の周りを塗る</b><span id="pkSub"></span></div>
+      <button class="pri" id="bPlanPk">ルートを作る</button>
     </div>
-    <div class="chips" id="viaChips"></div>
-    <div class="lab">走り方</div>
-    <div class="seg" id="sStyle"><button data-v="thorough">徹底的に埋める</button><button data-v="balance">バランス</button><button data-v="relaxed">ゆったり</button></div>
-    <p id="styleNote"></p>
-    <details class="adv" id="adv"><summary>細かく設定</summary>
-      <div class="lab">埋める割合：<b id="coverV">96</b>%（下げると、遠回りが必要なマスを後回しにして効率重視）</div>
-      <input type="range" id="cover" min="60" max="100" step="5" aria-label="埋める割合">
-      <div class="lab">曲がる回数</div>
-      <div class="seg" id="sTurn"><button data-v="0">気にしない</button><button data-v="1">普通</button><button data-v="2">少なめ</button><button data-v="3">最少</button></div>
-      <div class="lab">Uターン・行き止まり</div>
-      <div class="seg" id="sU"><button data-v="ok">気にしない</button><button data-v="normal">普通</button><button data-v="avoid">少なめ</button><button data-v="never">なし</button></div>
-      <div class="lab">細い道</div>
-      <div class="seg" id="sNarrow"><button data-v="ok">通る</button><button data-v="avoid">なるべく避ける</button></div>
-      <div class="row"><button class="sm" id="bAdvReset">走り方の標準に戻す</button></div>
-    </details>
-    <div id="budRow"><div class="lab">走る距離（行き帰り込み）：<b id="budV">40</b> km　<span id="budT"></span></div>
-    <input type="range" id="budget" min="10" max="120" step="5" value="40" aria-label="走る距離"></div>
-    <div class="err" id="err"></div>
-    <div id="areaChip" role="status"><span id="areaTxt"></span><button class="sm" id="bAreaClear">範囲を消す</button></div>
-    <div class="row"><button class="pri" id="bPlan">ルートを作る</button></div>
-    <div class="row"><button class="sm" id="bDraw">指で範囲を描く</button><button class="sm" id="bSuggest">おすすめエリア</button></div>
-    <div class="row"><button class="sm" id="bImpPlan">Bumpから取り込む</button></div>
-    <div class="row"><button class="sm" id="bFree">ナビなしで記録だけ</button></div>
-    <p id="dataNote"></p>
+    <div class="op">
+      <div id="iosHint" role="note"><span>ホーム画面に追加すると、塗りデータが消えにくくなる（共有ボタン →「ホーム画面に追加」）</span><button id="bIosHint" aria-label="閉じる">×</button></div>
+      <div id="resume"><p id="resumeTxt"></p><div class="row"><button class="pri sm" id="bResume">続きから</button><button class="sm" id="bResumeDrop">破棄</button></div></div>
+      <h1 class="shh">どこを塗る？</h1>
+      <div class="amodes" id="sArea" role="radiogroup" aria-label="塗る場所の決め方">
+        <button data-v="cross" role="radio"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="6.5"/><path d="M12 2.5v5M12 16.5v5M2.5 12h5M16.5 12h5"/></svg><b>十字の周り</b><small>地図を動かす</small></button>
+        <button data-v="draw" role="radio" id="bDraw"><svg viewBox="0 0 24 24"><path d="M12 4.5c4.7 0 8 2.3 8 5.3s-3.3 5.2-8 5.2-8-2.2-8-5.2 3.3-5.3 8-5.3z"/><path d="M7.5 14c-1.2 1.7-1.3 3.6.3 5.3M7.8 19.3l2.4-.4"/></svg><b>指で囲む</b><small>指でなぞる</small></button>
+        <button data-v="suggest" role="radio" id="bSuggest"><svg viewBox="0 0 24 24"><path d="M12 3l2 5.6 5.7 2-5.7 2L12 18.3l-2-5.7-5.7-2 5.7-2z"/><path d="M19 15.5l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z"/></svg><b>おすすめ</b><small>霧が多い所</small></button>
+      </div>
+      <div class="acard" id="crossCard"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="6.5"/><path d="M12 2.5v5M12 16.5v5M2.5 12h5M16.5 12h5"/></svg><span id="crossTxt">地図を動かして、塗りたい場所に十字を合わせる</span></div>
+      <div class="acard" id="areaCard"><svg viewBox="0 0 24 24"><path d="M12 4.5c4.7 0 8 2.3 8 5.3s-3.3 5.2-8 5.2-8-2.2-8-5.2 3.3-5.3 8-5.3z"/></svg><span id="areaTxt">まだ描いていない</span><div class="acbtn"><button class="sm" id="bRedraw">描き直す</button><button class="sm" id="bAreaClear">消す</button></div></div>
+      <div class="acard" id="sugCard"><svg viewBox="0 0 24 24"><path d="M12 3l2 5.6 5.7 2-5.7 2L12 18.3l-2-5.7-5.7-2 5.7-2z"/></svg><span id="sugTxt">地図のオレンジの丸をタップすると、そこを中心にする</span><div class="acbtn"><button class="sm" id="bSugAgain">もう一回探す</button></div></div>
+      <div class="lab">乗り物</div>
+      <div class="vmodes" id="sMode" role="radiogroup" aria-label="乗り物">
+        <button data-v="moto" role="radio"><svg viewBox="0 0 24 24"><circle cx="5" cy="16.5" r="3.2"/><circle cx="19" cy="16.5" r="3.2"/><path d="M5 16.5l3.6-5.5h4.4l2 3h4M14.5 11l-1.7-4.5h2.7M8.6 11H5.5"/></svg><b>バイク</b><small>125cc</small></button>
+        <button data-v="car" role="radio"><svg viewBox="0 0 24 24"><path d="M3.5 15.5v-3.2L6 7.5h12l2.5 4.8v3.2z"/><circle cx="7.5" cy="16.5" r="1.9"/><circle cx="16.5" cy="16.5" r="1.9"/><path d="M3.5 12.3h17"/></svg><b>車</b><small>126cc〜も</small></button>
+        <button data-v="bike" role="radio"><svg viewBox="0 0 24 24"><circle cx="5.5" cy="16" r="3.6"/><circle cx="18.5" cy="16" r="3.6"/><path d="M5.5 16l3.8-7h6.2l3 7M9.3 9l3.5 7M8 6h3M15.5 9l-1-3h2"/></svg><b>自転車</b><small>自転車道も</small></button>
+        <button data-v="walk" role="radio"><svg viewBox="0 0 24 24"><circle cx="13" cy="4.3" r="1.9"/><path d="M10.5 21l2-6.2-2.6-2.8.9-4.6 3.6 2.8 3 .9M8.8 11.8l-2.6 2M12.5 14.8l2.6 2.4.6 3.8"/></svg><b>徒歩</b><small>歩道・階段も</small></button>
+      </div>
+      <div class="lab">出発とゴール</div>
+      <div class="sg">
+        <div class="sgr"><i class="dot ds"></i><span>出発</span><div class="seg" id="sStart"><button data-v="gps">現在地</button><button data-v="home">家</button></div></div>
+        <div class="sgr"><i class="dot dg"></i><span>ゴール</span><div class="seg" id="sGoal"><button data-v="start">出発地</button><button data-v="home">家</button><button data-v="pt" id="goalPtBtn" hidden>ピン</button></div></div>
+      </div>
+      <div class="chips" id="viaChips"></div>
+      <div id="budRow">
+        <div class="lab">走る距離（行き帰り込み）</div>
+        <div class="bud"><button id="budMinus" aria-label="短く">−</button><div class="bv"><b><span id="budV">40</span><small>km</small></b><span id="budT"></span></div><button id="budPlus" aria-label="長く">＋</button></div>
+        <input type="range" id="budget" min="10" max="120" step="5" value="40" aria-label="走る距離">
+      </div>
+      <div class="lab">走り方</div>
+      <div class="seg" id="sStyle"><button data-v="thorough">徹底的に</button><button data-v="balance">バランス</button><button data-v="relaxed">ゆったり</button></div>
+      <p id="styleNote"></p>
+      <details class="adv" id="adv"><summary>細かく設定</summary>
+        <div class="lab">埋める割合：<b id="coverV">96</b>%（下げると、遠回りが必要なマスを後回しにして効率重視）</div>
+        <input type="range" id="cover" min="60" max="100" step="5" aria-label="埋める割合">
+        <div class="lab">曲がる回数</div>
+        <div class="seg" id="sTurn"><button data-v="0">気にしない</button><button data-v="1">普通</button><button data-v="2">少なめ</button><button data-v="3">最少</button></div>
+        <div class="lab">Uターン</div>
+        <div class="seg" id="sU"><button data-v="ok">気にしない</button><button data-v="normal">普通</button><button data-v="avoid">少なめ</button><button data-v="never">なし</button></div>
+        <div class="lab">行き止まりの道（300mまで）</div>
+        <div class="seg" id="sDead"><button data-v="avoid">入らない</button><button data-v="ok">入ってもいい</button></div>
+        <div class="lab">細い道</div>
+        <div class="seg" id="sNarrow"><button data-v="ok">通る</button><button data-v="avoid">なるべく避ける</button></div>
+        <div class="row"><button class="sm" id="bAdvReset">走り方の標準に戻す</button></div>
+      </details>
+      <div class="err" id="err"></div>
+      <div class="gobar"><button class="pri big" id="bPlan">ルートを作る</button></div>
+      <div class="lnks"><button id="bImpPlan"><svg viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>Bumpから取り込む</button><button id="bFree"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/></svg>ナビなしで記録だけ</button></div>
+      <p id="dataNote" class="note"></p>
+    </div>
   </div>
   <div class="view" id="vBusy">
-    <h1>ルートを計算中</h1>
+    <h1 class="shh">ルートを計算中</h1>
     <div id="prog"><i></i></div>
     <p id="busyMsg">準備中</p>
     <div class="row"><button id="bCancel">やめる</button></div>
   </div>
   <div class="view" id="vResult">
-    <h1 id="rTitle">ルートができた</h1>
-    <div class="stats">
-      <div><b id="rKm">–</b><span>走る距離 km</span></div>
-      <div><b id="rCells">–</b><span>塗れるマス</span></div>
-      <div><b id="rTime">–</b><span>目安時間</span></div>
+    <div class="pk rhead">
+      <div class="rt"><b id="rTime">–</b><span id="rSub"></span></div>
+      <button class="pri big" id="bGo">ナビ開始</button>
     </div>
-    <div id="bars"><i style="background:#5b6573"></i><i style="background:var(--paint)"></i><i style="background:#5b6573"></i></div>
-    <div id="barl"></div>
-    <div class="warnbox" id="rWarn"></div>
-    <p id="rNote"></p>
-    <div class="row"><button class="pri" id="bGo">ナビ開始</button></div>
-    <div class="row"><button class="sm" id="bSim">試走</button><button class="sm" id="bGpx">GPX</button><button class="sm" id="bShare">共有</button><button class="sm" id="bBack">戻る</button></div>
+    <div class="op">
+      <h1 class="shh" id="rTitle">ルートができた</h1>
+      <div class="stats">
+        <div><b id="rKm">–</b><span>走る距離 km</span></div>
+        <div><b id="rCells">–</b><span>塗れるマス</span></div>
+        <div><b id="rTurns">–</b><span>曲がる回数</span></div>
+      </div>
+      <div class="lab">乗り物ごとの目安時間（タップで作り直す）</div>
+      <div class="mtimes" id="rModes"></div>
+      <div id="bars"><i style="background:#5b6573"></i><i style="background:var(--paint)"></i><i style="background:#5b6573"></i></div>
+      <div id="barl"></div>
+      <div class="warnbox" id="rWarn"></div>
+      <p id="rNote"></p>
+      <div class="row"><button class="sm" id="bSim">試走</button><button class="sm" id="bGpx">GPXで保存</button><button class="sm" id="bShare">共有</button></div>
+      <div class="row"><button class="sm" id="bBack">条件を変えて作り直す</button></div>
+    </div>
   </div>
   <div class="view" id="vNav">
     <div class="stats">
@@ -538,6 +748,6 @@ body.imp #sheet,body.imp #fabs,body.imp #est,body.imp #cross,body.imp #legend,bo
 
 <script src="lib/maplibre-gl-csp.js"></script>
 <script src="lib/h3-js.umd.js"></script>
-<script src="app.js?v=3.6.0"></script>
+<script src="app.js?v=3.7.0"></script>
 </body>
 </html>

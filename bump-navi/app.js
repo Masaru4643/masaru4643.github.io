@@ -12,8 +12,13 @@ const store = {
 };
 let painted = new Set(store.get('painted', [])), fogKnown = new Set(store.get('fog', []));
 const S = Object.assign({ budget: 40, start: 'gps', goal: 'start', voice: true, voiceProg: true, unknownIsFog: true, sim: 4, home: null, center: [135.5, 34.67], zoom: 13,
-  dark: 'auto', lastPos: null, style: 'balance', cover: null, turnLevel: null, uturn: null, narrow: null, via: [], goalPt: null, spots: [], rPaint: 52, calib: null, fogColor: 'blue', fogAlpha: 45, avoidToll: true, showSpd: true, spdWarn: true, fuelKm: 200, breakMin: 120, privacy: true, area: null, recent: [] }, store.get('settings', {}));
+  dark: 'auto', lastPos: null, style: 'balance', cover: null, turnLevel: null, uturn: null, narrow: null, via: [], goalPt: null, spots: [], rPaint: 52, calib: null, fogColor: 'blue', fogAlpha: 45, avoidToll: true, showSpd: true, spdWarn: true, fuelKm: 200, breakMin: 120, privacy: true, area: null, recent: [], mode: 'moto', budgetBy: null, areaMode: 'cross', deadEnd: 'avoid' }, store.get('settings', {}));
+if (!S.budgetBy) S.budgetBy = { moto: S.budget || 40, car: S.budget || 40, bike: 15, walk: 5 };
+if (!['moto', 'car', 'bike', 'walk'].includes(S.mode)) S.mode = 'moto';
+if (!['cross', 'draw', 'suggest'].includes(S.areaMode)) S.areaMode = S.area ? 'draw' : 'cross';
+S.budget = S.budgetBy[S.mode];
 const saveS = () => store.set('settings', S);
+let estTxt = ''; const sheet = document.getElementById('sheet');
 let savePaintedT = 0; const savePainted = () => { unionDirty = true; clearTimeout(savePaintedT); savePaintedT = setTimeout(() => { store.set('painted', [...painted]); unionDirty = true; mirrorSave(); mirrorSave(); }, 800); };
 const saveFog = () => { unionDirty = true; store.set('fog', [...fogKnown]); mirrorSave(); };
 let unionDirty = true;
@@ -46,7 +51,7 @@ map.on('style.load', () => {
   addLayers(); ready = true; refreshFog(); drawRoute(); navLook(); updEst(); drawArea();
 });
 try { new ResizeObserver(() => document.documentElement.style.setProperty('--sheetH', $('#sheet').offsetHeight + 'px')).observe(document.getElementById('sheet')); } catch (e) {}
-if (window.matchMedia) { const mq = matchMedia('(prefers-color-scheme: dark)'); if (mq.addEventListener) mq.addEventListener('change', () => { if (S.dark === 'auto') map.setStyle(styleFailed ? RASTER : STYLE); }); }
+if (window.matchMedia) { const mq = matchMedia('(prefers-color-scheme: dark)'); if (mq.addEventListener) mq.addEventListener('change', () => { if (S.dark === 'auto') map.setStyle(styleFailed ? RASTER : STYLE, { diff: false }); }); }
 const empty = () => ({ type: 'FeatureCollection', features: [] });
 function chevron() {
   const c = document.createElement('canvas'); c.width = c.height = 40; const x = c.getContext('2d');
@@ -58,8 +63,8 @@ function addLayers() {
   const firstSym = (map.getStyle().layers.find(l => l.type === 'symbol') || {}).id;
   if (!map.hasImage('chev')) map.addImage('chev', chevron(), { pixelRatio: 2 });
   const dk = isDark();
-  map.addSource('fogU', { type: 'geojson', data: empty() });
-  map.addLayer({ id: 'fogU', type: 'fill', source: 'fogU', paint: { 'fill-color': '#6f95e8', 'fill-opacity': dk ? 0.5 : 0.42, 'fill-antialias': false } }, firstSym);
+  map.addSource('fogU', { type: 'canvas', canvas: fogCv, coordinates: [[135, 35], [135.01, 35], [135.01, 34.99], [135, 34.99]], animate: false });
+  map.addLayer({ id: 'fogU', type: 'raster', source: 'fogU', layout: { visibility: 'none' }, paint: { 'raster-opacity': dk ? 0.5 : 0.42, 'raster-fade-duration': 0, 'raster-resampling': 'linear' } }, firstSym); fogCvKey = '';
   map.addSource('fog', { type: 'geojson', data: empty() });
   map.addLayer({ id: 'fog', type: 'fill', source: 'fog', paint: { 'fill-color': ['match', ['get', 'k'], 2, '#ff8a1f', 3, '#9aa3ae', 0, '#3b6fd8', '#6f95e8'], 'fill-opacity': ['match', ['get', 'k'], 2, dk ? 0.55 : 0.5, 3, dk ? 0.35 : 0.42, 0, dk ? 0.5 : 0.45, dk ? 0.5 : 0.42] } }, firstSym);
   map.addLayer({ id: 'fog-line', type: 'line', source: 'fog', paint: { 'line-color': dk ? '#0e1013' : '#ffffff', 'line-width': 0.6, 'line-opacity': 0.6 } }, firstSym);
@@ -97,8 +102,7 @@ const hexF = (c, k) => ({ type: 'Feature', properties: { k }, geometry: { type: 
 function refreshFog() {
   clearTimeout(fogT); fogT = setTimeout(() => {
     if (!ready) return; const src = map.getSource('fog'); if (!src) return;
-    const srcU = map.getSource('fogU');
-    if (!fogOn) { src.setData(empty()); if (srcU) srcU.setData(empty()); return; }
+    if (!fogOn) { src.setData(empty()); showUnion(false); return; }
     const lowFeats = () => { const feats = []; for (const c of targets) if (!painted.has(c)) feats.push(hexF(c, 2)); return feats; };
     if (map.getZoom() < 12.3) { showUnion(true); src.setData({ type: 'FeatureCollection', features: lowFeats() }); return; }
     const b = map.getBounds(), w = b.getWest(), e = b.getEast(), s = b.getSouth(), n = b.getNorth();
@@ -121,7 +125,8 @@ let curTab = 'map', prevTab = 'map';
 function view(id) { mode = id; document.body.dataset.view = id; $$('.view').forEach(v => v.classList.toggle('on', v.id === id));
   document.body.classList.toggle('plan', id === 'vPlan'); document.body.classList.toggle('result', id === 'vResult'); document.body.classList.toggle('nav', id === 'vNav');
   if (ready) { const s = map.getSource('est'); if (s && id !== 'vPlan') s.setData(empty()); } if (id === 'vPlan') { updEst(); showResume(); }
-  if (id !== 'vPlan' && typeof setTab === 'function' && curTab !== 'plan') setTab('plan'); }
+  if (id !== 'vPlan' && typeof setTab === 'function' && curTab !== 'plan') setTab('plan');
+  if (typeof setSnap === 'function') setSnap(id === 'vResult' ? 'peek' : 'open'); if (typeof drawArea === 'function' && ready) drawArea(); }
 function seg(id, val, cb) { const el = $(id); const set = v => el.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.v === String(v))));
   set(val); el.addEventListener('click', ev => { const b = ev.target.closest('button'); if (!b) return; set(b.dataset.v); cb(b.dataset.v); }); return set; }
 const toastEl = $('#toast'); let toastT = 0;
@@ -135,12 +140,24 @@ function dataNote() {
 const setStart = seg('#sStart', S.start, v => { S.start = v; saveS(); updEst(); });
 const setGoal = seg('#sGoal', S.goal, v => { S.goal = v; saveS(); updEst(); });
 seg('#sSim', S.sim, v => { S.sim = +v; saveS(); });
-seg('#sDark', S.dark, v => { S.dark = v; saveS(); map.setStyle(styleFailed ? RASTER : STYLE); });
+seg('#sDark', S.dark, v => { S.dark = v; saveS(); map.setStyle(styleFailed ? RASTER : STYLE, { diff: false }); });
 const fmtMin = m0 => { const m = Math.round(m0); return m >= 60 ? `${Math.floor(m/60)}時間${m%60 ? (m%60) + '分' : ''}` : `${m}分`; };
-const fmtTime = km => { const m = Math.round(km / 17 * 60); return m >= 60 ? `${Math.floor(m/60)}時間${m%60 ? (m%60) + '分' : ''}` : `${m}分`; };
-const bud = $('#budget'); bud.value = S.budget;
-const budText = () => { $('#budV').textContent = S.budget; $('#budT').textContent = `（目安 ${fmtTime(S.budget)}）`; };
-budText(); bud.addEventListener('input', () => { S.budget = +bud.value; budText(); saveS(); updEst(); });
+const MODES = { moto: { name: 'バイク', kmh: 17, min: 10, max: 120, step: 5 }, car: { name: '車', kmh: 16, min: 10, max: 120, step: 5 }, bike: { name: '自転車', kmh: 11, min: 4, max: 60, step: 1 }, walk: { name: '徒歩', kmh: 4.2, min: 1, max: 20, step: 0.5 } };
+const MODE_SVG = {};
+document.querySelectorAll('#sMode button').forEach(b => { MODE_SVG[b.dataset.v] = b.querySelector('svg').outerHTML; });
+const fmtTime = km => fmtMin(km / MODES[S.mode].kmh * 60);
+const bud = $('#budget');
+const budText = () => { $('#budV').textContent = S.budget; $('#budT').textContent = `${MODES[S.mode].name}で約${fmtTime(S.budget)}`; if (typeof updPeek === 'function') updPeek(); };
+function setBudget(v) { const M = MODES[S.mode]; v = Math.round(Math.min(M.max, Math.max(M.min, v)) / M.step) * M.step; S.budget = +v.toFixed(1); S.budgetBy[S.mode] = S.budget; bud.value = S.budget; budText(); saveS(); updEst(); }
+function budRange() { const M = MODES[S.mode]; bud.min = M.min; bud.max = M.max; bud.step = M.step; bud.value = S.budget; budText(); }
+budRange(); bud.addEventListener('input', () => setBudget(+bud.value));
+$('#budMinus').addEventListener('click', () => setBudget(S.budget - MODES[S.mode].step * (S.mode === 'walk' ? 1 : S.budget > 40 ? 2 : 1)));
+$('#budPlus').addEventListener('click', () => setBudget(S.budget + MODES[S.mode].step * (S.mode === 'walk' ? 1 : S.budget >= 40 ? 2 : 1)));
+// 選ぶカード（aria-checked）
+function radio(id, val, cb) { const el = $(id); const set = v => el.querySelectorAll('button').forEach(b => b.setAttribute('aria-checked', String(b.dataset.v === String(v))));
+  set(val); el.addEventListener('click', ev => { const b = ev.target.closest('button'); if (!b) return; set(b.dataset.v); cb(b.dataset.v); }); return set; }
+const setModeUI = radio('#sMode', S.mode, v => setMode(v));
+function setMode(v) { S.mode = v; S.budget = S.budgetBy[v] ?? S.budget; setModeUI(v); budRange(); saveS(); updEst(); updPeek(); }
 // 走り方
 const PRESET = { thorough: { cover: 100, turn: 0, u: 'ok', narrow: 'ok', note: '取りこぼしゼロ優先。細かい路地も全部通る。曲がる回数は多め。' },
   balance: { cover: 96, turn: 1, u: 'normal', narrow: 'ok', note: 'おすすめ。遠回りが大きい数マスだけ後回しにして、右折やUターンも控えめ。' },
@@ -154,24 +171,25 @@ seg('#sStyle', S.style, v => { S.style = v; S.cover = S.turnLevel = S.uturn = S.
 setTurn = seg('#sTurn', 1, v => { S.turnLevel = +v; saveS(); syncAdv(); });
 setU = seg('#sU', 'normal', v => { S.uturn = v; saveS(); syncAdv(); });
 setNarrow = seg('#sNarrow', 'ok', v => { S.narrow = v; saveS(); syncAdv(); });
+seg('#sDead', S.deadEnd || 'avoid', v => { S.deadEnd = v; saveS(); });
 $('#cover').addEventListener('input', e => { S.cover = +e.target.value; $('#coverV').textContent = S.cover; saveS(); updEst(); });
 $('#bAdvReset').addEventListener('click', () => { S.cover = S.turnLevel = S.uturn = S.narrow = null; saveS(); syncAdv(); });
 syncAdv();
 function styleArgs() { const p = PRESET[S.style]; const o = { style: S.style };
   if (S.cover != null) o.cover = S.cover / 100; if (S.turnLevel != null) o.turnLevel = S.turnLevel; if (S.uturn != null && S.uturn !== 'normal') o.uturn = S.uturn;
-  if ((S.narrow ?? p.narrow) === 'avoid' && S.narrow != null) o.narrow = 'avoid'; o.avoidToll = S.avoidToll !== false; return o; }
+  if ((S.narrow ?? p.narrow) === 'avoid' && S.narrow != null) o.narrow = 'avoid'; o.avoidToll = S.avoidToll !== false; o.mode = S.mode; o.deadEnd = S.deadEnd || 'avoid'; return o; }
 // 十字まわりの目安（範囲・マス数・開拓率）
 let estT = 0;
-function updEst() { cancelAnimationFrame(estT); if (curTab !== 'plan' || S.area) { const s0 = ready && map.getSource('est'); if (s0) s0.setData(empty()); return; } estT = requestAnimationFrame(() => {
+function updEst() { cancelAnimationFrame(estT); if (curTab !== 'plan' || S.areaMode !== 'cross') { const s0 = ready && map.getSource('est'); if (s0) s0.setData(empty()); return; } estT = requestAnimationFrame(() => {
   if (!ready || mode !== 'vPlan') return; const src = map.getSource('est'); if (!src) return;
-  const c = map.getCenter(), ctr = [c.lat, c.lng];
+  const ctr = crossLL();
   const st = S.start === 'home' ? S.home : S.lastPos, gl = goalPoint(st);
   const commute = (st ? hav(st[0], st[1], ctr[0], ctr[1]) : 0) + (gl ? hav(ctr[0], ctr[1], gl[0], gl[1]) : 0);
   const areaKm = S.budget - commute * 1.3 / 1000;
   const cc = h3.latLngToCell(ctr[0], ctr[1], 10);
   let pnt = 0, tot = 0; for (const x of h3.gridDisk(cc, 7)) { tot++; if (painted.has(x)) pnt++; }
   const rate = `このあたりの開拓率 ${Math.round(pnt / tot * 100)}%`;
-  if (areaKm < 3) { src.setData(empty()); $('#est').textContent = st ? `遠すぎ：行き帰りだけで約${Math.round(commute * 1.3 / 1000)}km` : rate; return; }
+  if (areaKm < Math.min(3, S.budget * 0.4)) { src.setData(empty()); estTxt = st ? `遠すぎ：行き帰りだけで約${Math.round(commute * 1.3 / 1000)}km。十字を近くにするか距離を増やす` : rate; $('#est').textContent = estTxt; $('#crossTxt').textContent = estTxt; updPeek(); return; }
   const cover = (S.cover ?? PRESET[S.style].cover) / 100;
   const want = Math.round(areaKm * 1000 / 150 / cover);
   const disk = h3.gridDisk(cc, 30), arr = [];
@@ -181,7 +199,8 @@ function updEst() { cancelAnimationFrame(estT); if (curTab !== 'plan' || S.area)
   const ring = []; const dl = r / 111320, dn = r / (111320 * Math.cos(ctr[0] * RAD));
   for (let i = 0; i <= 64; i++) { const a = i / 64 * 2 * Math.PI; ring.push([ctr[1] + dn * Math.cos(a), ctr[0] + dl * Math.sin(a)]); }
   src.setData({ type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: [ring] } });
-  $('#est').textContent = `目安：半径${fmtKm(r)}・約${Math.min(Math.round(want * cover), arr.length)}マス｜${rate}`;
+  const nn = Math.min(Math.round(want * cover), arr.length); estTxt = `約${nn}マス塗れそう・半径${fmtKm(r)}`;
+  $('#est').textContent = `約${nn}マス｜${rate}`; $('#crossTxt').textContent = `十字の周り 半径${fmtKm(r)}に約${nn}マス。${rate}。地図を動かして合わせる`; updPeek();
 }); }
 
 /* ---------- 現在地 ---------- */
@@ -207,7 +226,7 @@ $('#bFog').addEventListener('click', () => { fogOn = !fogOn; $('#bFog').setAttri
 let worker = null, reqId = 0; const pending = new Map();
 function getWorker() {
   if (worker) return worker;
-  worker = new Worker('worker.js?v=3.6.0');
+  worker = new Worker('worker.js?v=3.7.0');
   worker.onmessage = ev => { const m = ev.data;
     if (m.type === 'progress') { $('#busyMsg').textContent = m.msg; if (m.pct != null) $('#prog i').style.width = m.pct + '%'; return; }
     const p = pending.get(m.id); if (!p) return; pending.delete(m.id);
@@ -228,13 +247,18 @@ async function doPlan(args) {
     targets = new Set(r.targets); unreach = new Set(r.unreach || []); refreshFog();
     showResult(r); view('vResult'); saveActive();
     const xs = r.pts.map(p => p[1]), ys = r.pts.map(p => p[0]);
-    map.fitBounds([[Math.min(...xs), Math.min(...ys)], [Math.max(...xs), Math.max(...ys)]], { padding: { top: 40, bottom: $('#sheet').offsetHeight + 20, left: 30, right: 70 }, duration: 600 });
+    requestAnimationFrame(() => map.fitBounds([[Math.min(...xs), Math.min(...ys)], [Math.max(...xs), Math.max(...ys)]], { padding: { top: 50, bottom: sheetVis() + 24, left: 30, right: 70 }, duration: 600 }));
     return true;
-  } catch (e) { view('vPlan'); showErr(e.message); return false; }
+  } catch (e) { console.warn('plan failed', e && e.stack || e); view('vPlan'); setSnap('open'); showErr(e.message); return false; }
 }
 function showResult(r) {
   $('#rTitle').textContent = r.tooShort ? '距離が足りないけど、最小のルートを作った' : 'ルートができた';
-  $('#rKm').textContent = r.km.toFixed(1); $('#rCells').textContent = r.paintNew; $('#rTime').textContent = r.sec ? fmtMin(r.sec / 60) : fmtTime(r.km);
+  const md = r.travel || S.mode; $('#rKm').textContent = r.km.toFixed(1); $('#rCells').textContent = r.paintNew; $('#rTurns').textContent = r.turns;
+  $('#rTime').textContent = '約' + (r.sec ? fmtMin(r.sec / 60) : fmtTime(r.km)); $('#rSub').textContent = `${MODES[md].name}・${r.km.toFixed(1)}km・${r.paintNew}マス塗る`;
+  const box = $('#rModes'); box.textContent = '';
+  for (const m of ['moto', 'car', 'bike', 'walk']) { const b = document.createElement('button'); const sec = r.secs && !((md === 'bike' || md === 'walk') && (m === 'moto' || m === 'car')) ? r.secs[m] : r.km / MODES[m].kmh * 3600;
+    b.innerHTML = MODE_SVG[m] + `<b>${fmtMin(sec / 60)}</b>`; b.setAttribute('aria-label', `${MODES[m].name} ${fmtMin(sec / 60)}`); if (m === md) b.setAttribute('aria-current', 'true');
+    b.addEventListener('click', () => { if (m === md || !planArgs) return; setMode(m); doPlan(Object.assign({}, planArgs, { mode: m })); }); box.appendChild(b); }
   const a = r.seg[0], b = Math.max(r.seg[1] - r.seg[0], 0), c = Math.max(r.km - r.seg[1], 0), t = a + b + c || 1;
   const bars = $$('#bars i'); bars[0].style.width = (a / t * 100) + '%'; bars[1].style.width = (b / t * 100) + '%'; bars[2].style.width = (c / t * 100) + '%';
   $('#barl').innerHTML = ''; for (const [l, v] of [['行き', a], ['塗る区間', b], ['帰り', c]]) { const s = document.createElement('span'); s.textContent = `${l} ${v.toFixed(1)}km`; $('#barl').appendChild(s); }
@@ -242,16 +266,18 @@ function showResult(r) {
   $('#rNote').textContent = `曲がる回数 ${r.turns}回（1kmあたり${(r.turns / r.km).toFixed(1)}回）・Uターン ${r.uturns}回。オレンジ${r.targets.length}マスを全部通る。塗れるマスの内訳：確認済みの霧 ${r.newFog}／未確認 ${r.newUnknown}。`
     + (r.skipped && r.skipped.length ? `効率が悪い${r.skipped.length}マスは後回しにした。` : '') + (r.unreach && r.unreach.length ? `灰色の${r.unreach.length}マスは近くに走れる道がない。` : '');
 }
+$('#bPlanPk').addEventListener('click', () => $('#bPlan').click());
 $('#bPlan').addEventListener('click', async () => {
-  const c = map.getCenter(); const center = [c.lat, c.lng]; showErr('');
+  if (S.areaMode === 'draw' && !S.area) { enterDraw(); return; }
+  const center = crossLL(); showErr('');
   let start; const btn = $('#bPlan');
   try {
     if (S.start === 'home') { if (!S.home) throw new Error('家が未登録。メニュー →「家」で登録して'); start = S.home; }
     else { btn.disabled = true; btn.textContent = '現在地を取得中…'; start = await getPos(); }
-  } catch (e) { btn.disabled = false; btn.textContent = 'ルートを作る'; showErr(e.message); return; }
+  } catch (e) { btn.disabled = false; btn.textContent = 'ルートを作る'; showErr(e.message); setSnap('open'); return; }
   btn.disabled = false; btn.textContent = 'ルートを作る';
   const goal = goalPoint(start); if (!goal) { showErr('ゴールが未設定。家を登録するか、ピンをゴールにして'); return; }
-  doPlan(Object.assign({ start, goal, center, budgetKm: S.budget, area: S.area ? S.area.pts : null, painted: [...painted], fog: [...fogKnown], unknownIsFog: S.unknownIsFog, via: S.via.map(v => [v.lat, v.lon]) }, styleArgs()));
+  doPlan(Object.assign({ start, goal, center, budgetKm: S.budget, area: S.areaMode === 'draw' && S.area ? S.area.pts : null, painted: [...painted], fog: [...fogKnown], unknownIsFog: S.unknownIsFog, via: S.via.map(v => [v.lat, v.lon]) }, styleArgs()));
 });
 $('#bCancel').addEventListener('click', () => { if (worker) { worker.terminate(); worker = null; } pending.clear(); view('vPlan'); });
 $('#bBack').addEventListener('click', () => { R = null; targets = new Set(); unreach = new Set(); drawRoute(); refreshFog(); store.set('active', null); view('vPlan'); });
@@ -368,7 +394,7 @@ function paintAt(la, lo, acc) {
 function onFix(la, lo, acc, heading, speed) {
   if (!nav) return;
   if (lastFix && (acc == null || acc <= 40)) { const dd = hav(lastFix[0], lastFix[1], la, lo); if (dd < 300) { rodeM += dd; odoAdd(dd); } }
-  updSpeed(la, lo, speed);
+  updSpeed(la, lo, speed, acc);
   if ((acc == null || acc <= 30) && (!track.length || hav(track[track.length-1][0], track[track.length-1][1], la, lo) > 8)) track.push([+la.toFixed(6), +lo.toFixed(6)]);
   paintAt(la, lo, acc);
   if (Date.now() - lastSave > 15000) { lastSave = Date.now(); saveActive(); }
@@ -403,7 +429,7 @@ function onFix(la, lo, acc, heading, speed) {
     if (!m.s2 && dm <= near) { m.s2 = m.s1 = true; speak(m.type === 'via' ? `まもなく${m.name || '寄り道ポイント'}です` : `まもなく${PH[m.type]}${tail}`); }
   }
   $('#nLeft').textContent = ((R.L - R.prog) / 1000).toFixed(1);
-  { const el = (Date.now() - startedAt) / 3600000, plan = R.sec ? (R.L / 1000) / (R.sec / 3600) : 17, kmh = rodeM > 2500 && el > 0.08 ? Math.max(8, Math.min(40, 0.5 * plan + 0.5 * rodeM / 1000 / el)) : plan;
+  { const el = (Date.now() - startedAt) / 3600000, plan = R.sec ? (R.L / 1000) / (R.sec / 3600) : 17, kmh = rodeM > Math.min(2500, plan * 150) && el > 0.08 ? Math.max(plan * 0.5, Math.min(plan * 1.8, 0.5 * plan + 0.5 * rodeM / 1000 / el)) : plan;
     const eta = new Date(Date.now() + (R.L - R.prog) / 1000 / kmh * 3600000); $('#nLeftL').textContent = `残りkm・着${eta.getHours()}:${String(eta.getMinutes()).padStart(2, '0')}`; }
   $('#pbar').style.width = (R.prog / R.L * 100).toFixed(1) + '%';
   if (!eco) updAhead();
@@ -505,7 +531,7 @@ const closeCard = () => { $('#card').classList.remove('on'); if (cardKind === 'p
 $('#cClose').addEventListener('click', closeCard);
 $('#card').addEventListener('click', e => { if (e.target.id === 'card') closeCard(); });
 const itemId = it => it.id || ('s' + it.lat.toFixed(5) + it.lon.toFixed(5));
-$('#cCenter').addEventListener('click', () => { setTab('plan'); const it = cardItem; closeCard(); if (nav) return; if (mode !== 'vPlan') { $('#bBack').click(); } map.flyTo({ center: [it.lon, it.lat], zoom: Math.max(map.getZoom(), 14) }); });
+$('#cCenter').addEventListener('click', () => { setTab('plan'); const it = cardItem; closeCard(); if (nav) return; if (mode !== 'vPlan') { $('#bBack').click(); } flyToCross(it.lat, it.lon, Math.max(map.getZoom(), 14)); });
 $('#cVia').addEventListener('click', () => { const it = cardItem, id = itemId(it); const i = S.via.findIndex(v => v.id === id);
   if (i >= 0) S.via.splice(i, 1); else { if (S.via.length >= 3) { toast('経由地は3つまで'); return; } S.via.push({ id, lat: it.lat, lon: it.lon, name: $('#cName').value || it.name || 'スポット' }); }
   saveS(); closeCard(); drawPins(); toast(i >= 0 ? '経由地から外した' : '経由地にした（次のルートで通る）'); });
@@ -574,7 +600,8 @@ $('#bSpots').setAttribute('aria-pressed', String((S.spots || []).length > 0));
 
 /* ---------- おすすめエリア ---------- */
 const sugMk = [];
-$('#bSuggest').addEventListener('click', () => {
+function clearSug() { while (sugMk.length) sugMk.pop().remove(); }
+function runSuggest() {
   while (sugMk.length) sugMk.pop().remove();
   const base = (S.start === 'home' ? S.home : S.lastPos) || [map.getCenter().lat, map.getCenter().lng];
   const cands = []; const step = 0.008;
@@ -584,14 +611,16 @@ $('#bSuggest').addEventListener('click', () => {
     cands.push({ lat, lon, sc: sc / (1 + d / 6000), fogN, open: Math.round(sc), d }); }
   cands.sort((a, b) => b.sc - a.sc); const pick = [];
   for (const c of cands) { if (pick.every(p => hav(p.lat, p.lon, c.lat, c.lon) > 2200)) pick.push(c); if (pick.length === 3) break; }
-  if (!pick.length) { toast('近くに未開拓のエリアが見つからない'); return; }
+  if (!pick.length) { $('#sugTxt').textContent = '近くに未開拓のエリアが見つからない'; toast('近くに未開拓のエリアが見つからない'); return; }
+  $('#sugTxt').textContent = `霧が多い所を${pick.length}か所見つけた。地図のオレンジの丸をタップすると、そこを中心にする`;
   pick.forEach((p, i) => { const el = document.createElement('div'); el.className = 'sug'; el.textContent = `${i + 1}　約${p.open}マス`;
-    el.addEventListener('click', e => { e.stopPropagation(); while (sugMk.length) sugMk.pop().remove(); map.flyTo({ center: [p.lon, p.lat], zoom: 14.2 }); toast('ここを中心にした。距離を決めて「ルートを作る」'); });
+    el.addEventListener('click', e => { e.stopPropagation(); while (sugMk.length) sugMk.pop().remove(); flyToCross(p.lat, p.lon, 14.2); toast('ここを中心にした。距離を決めて「ルートを作る」', 2500); });
     sugMk.push(new maplibregl.Marker({ element: el }).setLngLat([p.lon, p.lat]).addTo(map)); });
   const xs = pick.map(p => p.lon).concat([base[1]]), ys = pick.map(p => p.lat).concat([base[0]]);
-  map.fitBounds([[Math.min(...xs), Math.min(...ys)], [Math.max(...xs), Math.max(...ys)]], { padding: { top: 70, bottom: $('#sheet').offsetHeight + 30, left: 50, right: 80 }, maxZoom: 14 });
+  setSnap('peek');
+  map.fitBounds([[Math.min(...xs), Math.min(...ys)], [Math.max(...xs), Math.max(...ys)]], { padding: { top: 80, bottom: sheetVis() + 40, left: 50, right: 80 }, maxZoom: 14 });
   toast('番号をタップすると、そこを中心にする', 3000);
-});
+}
 
 /* ---------- マスを手で直す ---------- */
 let editing = false;
@@ -1064,34 +1093,43 @@ try { navigator.storage && navigator.storage.persist && navigator.storage.persis
 view('vPlan'); dataNote(); drawPins(); renderVia(); setGoal(S.goal === 'pt' && !S.goalPt ? 'start' : S.goal);
 if (store.get('guided', 0) < 3) mGuide.classList.add('on');
 loadSpots();
-/* ---------- 縮小しても霧が見える（塗った所だけ穴を開けた1枚の霧） ---------- */
-let unionData = null, unionBusy = false, unionShown = false, unionAt = 0, unionTO = 0;
-function buildUnion() {
-  if (unionBusy) return; unionBusy = true;
-  setTimeout(() => {
-    try {
-      const WORLD = [[-180, -85], [180, -85], [180, 85], [-180, 85], [-180, -85]];
-      let feats = [];
-      if (S.unknownIsFog) {
-        const mp = painted.size ? h3.cellsToMultiPolygon([...painted], true) : [];
-        const holes = [], islands = [];
-        for (const poly of mp) { holes.push(poly[0]); for (let k = 1; k < poly.length; k++) islands.push([poly[k]]); }
-        feats.push({ type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: [WORLD, ...holes] } });
-        for (const r of islands) feats.push({ type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: r } });
-      } else if (fogKnown.size) {
-        feats.push({ type: 'Feature', properties: {}, geometry: { type: 'MultiPolygon', coordinates: h3.cellsToMultiPolygon([...fogKnown], true) } });
-      }
-      unionData = { type: 'FeatureCollection', features: feats }; unionDirty = false; unionAt = Date.now();
-    } catch (e) { console.warn(e); }
-    unionBusy = false; if (unionShown) { const u = map.getSource('fogU'); if (u) u.setData(unionData || empty()); }
-  }, 30);
+/* ---------- 縮小しても霧が見える：霧を1枚の画像に塗って、塗ったマスだけ消す（形が崩れない） ---------- */
+const fogCv = document.createElement('canvas'); fogCv.width = 8; fogCv.height = 8;
+let unionShown = false, fogCvKey = '', fogCvBox = null; const cellMerc = new Map();
+const mercX = lon => (lon + 180) / 360, mercY = lat => (1 - Math.log(Math.tan(Math.PI / 4 + Math.max(-85, Math.min(85, lat)) * RAD / 2)) / Math.PI) / 2;
+const unMercY = y => Math.atan(Math.sinh(Math.PI * (1 - 2 * y))) / RAD;
+function cellPoly(c) { let p = cellMerc.get(c); if (!p) { const b = h3.cellToBoundary(c); p = new Float64Array(b.length * 2); for (let i = 0; i < b.length; i++) { p[2 * i] = mercX(b[i][1]); p[2 * i + 1] = mercY(b[i][0]); } cellMerc.set(c, p); } return p; }
+function fogColorNow() { return (FOGC[S.fogColor] || FOGC.blue)[0]; }
+function drawFogCanvas(force) {
+  const src = map.getSource('fogU'); if (!src) return;
+  const W0 = map.getContainer().clientWidth, H0 = map.getContainer().clientHeight;
+  let x0 = 1, x1 = 0, y0 = 1, y1 = 0;
+  for (const p of [[0, 0], [W0, 0], [W0, H0], [0, H0]]) { const q = map.unproject(p); const x = mercX(q.lng), y = mercY(q.lat); x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
+  const z = map.getZoom(), key = [S.fogColor, S.unknownIsFog, painted.size, fogKnown.size, fogDataVer].join('|');
+  // 前に描いた範囲の中で、縮尺もあまり変わっていなければ描き直さない
+  if (!force && fogCvBox && key === fogCvKey && x0 >= fogCvBox[0] && x1 <= fogCvBox[2] && y0 >= fogCvBox[1] && y1 <= fogCvBox[3] && Math.abs(z - fogCvBox[4]) < 0.8) { map.setLayoutProperty('fogU', 'visibility', 'visible'); return; }
+  const dx = x1 - x0, dy = y1 - y0; x0 = Math.max(0, x0 - dx); x1 = Math.min(1, x1 + dx); y0 = Math.max(mercY(85), y0 - dy); y1 = Math.min(mercY(-85), y1 + dy);
+  const k = Math.min(512 * Math.pow(2, z), 2048 / (x1 - x0), 2048 / (y1 - y0)), W = Math.max(8, Math.ceil((x1 - x0) * k)), H = Math.max(8, Math.ceil((y1 - y0) * k));
+  fogCv.width = W; fogCv.height = H; const g = fogCv.getContext('2d'); g.clearRect(0, 0, W, H); g.fillStyle = fogColorNow();
+  const midLat = unMercY((y0 + y1) / 2), hexPx = 70 * k / (40075016 * Math.cos(midLat * RAD));
+  const path = cells => { g.beginPath(); let n = 0; for (const c of cells) { const p = cellPoly(c); const cxm = p[0]; if (cxm < x0 - 1e-4 || cxm > x1 + 1e-4 || p[1] < y0 - 1e-4 || p[1] > y1 + 1e-4) continue;
+      g.moveTo((p[0] - x0) * k, (p[1] - y0) * k); for (let i = 2; i < p.length; i += 2) g.lineTo((p[i] - x0) * k, (p[i + 1] - y0) * k); g.closePath(); n++; } return n; };
+  const fillCells = cells => { if (!path(cells)) return; g.fill('nonzero'); if (hexPx < 3) { g.lineWidth = Math.min(1.6, 3 - hexPx); g.strokeStyle = g.fillStyle; g.stroke(); } };
+  if (S.unknownIsFog) g.fillRect(0, 0, W, H); else fillCells(fogKnown);
+  g.globalCompositeOperation = 'destination-out'; g.fillStyle = '#000'; fillCells(painted); g.globalCompositeOperation = 'source-over';
+  fogCvBox = [x0, y0, x1, y1, z]; fogCvKey = key;
+  src.setCoordinates([[x0 * 360 - 180, unMercY(y0)], [x1 * 360 - 180, unMercY(y0)], [x1 * 360 - 180, unMercY(y1)], [x0 * 360 - 180, unMercY(y1)]]);
+  map.setLayoutProperty('fogU', 'visibility', 'visible');
+  // 画像を作り直したことを地図に伝える（動かし続けない）
+  try { src.play(); map.triggerRepaint(); requestAnimationFrame(() => requestAnimationFrame(() => { try { src.pause(); } catch (e) {} })); } catch (e) {}
 }
+let fogDataVer = 0;
+function buildUnion() { fogDataVer++; if (unionShown) drawFogCanvas(true); }
 function showUnion(on) {
-  unionShown = on; const u = map.getSource('fogU'); if (!u) return;
-  if (!on) { u.setData(empty()); return; }
-  if (!unionData) buildUnion();
-  else if (unionDirty) { const wait = 8000 - (Date.now() - unionAt); if (wait <= 0) buildUnion(); else if (!unionTO) unionTO = setTimeout(() => { unionTO = 0; if (unionShown && unionDirty) buildUnion(); }, wait); }
-  if (unionData) u.setData(unionData);
+  unionShown = on; if (!map.getLayer('fogU')) return;
+  if (!on) { map.setLayoutProperty('fogU', 'visibility', 'none'); return; }
+  if (unionDirty) { unionDirty = false; fogDataVer++; }
+  drawFogCanvas();
 }
 
 /* ---------- データ保護：端末内の別の場所にも保存＋自動バックアップ ---------- */
@@ -1155,6 +1193,7 @@ const backBtn = $('#bTopBack');
 const MODALS = [['mGuide', () => $('#bGuideOk').click()], ['card', () => closeCard()], ['mRest', () => $('#mRest').classList.remove('on')], ['mSpots', () => $('#mSpots').classList.remove('on')], ['mSearch', () => mSearch.classList.remove('on')], ['mSet', () => closeSet()]];
 let impBackArm = 0;
 function backTarget() {
+  if (document.body.classList.contains('drawing')) return () => cancelDraw();
   if (editing) return () => $('#bEditEnd').click();
   if (document.body.classList.contains('imp')) return () => { if (Date.now() - impBackArm < 3000) { impBackArm = 0; $('#impQuit').click(); } else { impBackArm = Date.now(); toast('もう一回押すと取り込みをやめる', 2500); } };
   if (curTab === 'plan' && mode === 'vResult') return () => $('#bBack').click();
@@ -1176,7 +1215,8 @@ function setTab(t) {
   markTabs();
   if (t === 'menu' && !mSet.classList.contains('on')) openSet();
   if (t === 'stats') openStats();
-  if (t === 'plan' && mode === 'vPlan') { updEst(); showResume(); }
+  if (t === 'plan' && mode === 'vPlan') { updEst(); showResume(); setSnap('open'); }
+  if (typeof drawArea === 'function') drawArea();
   if (t !== 'plan') updEst();
 }
 $$('#tabs button').forEach(b => b.addEventListener('click', () => { if (b.dataset.tab === curTab && curTab !== 'map') { setTab('map'); return; } setTab(b.dataset.tab); }));
@@ -1230,47 +1270,101 @@ function countMuni() {
     if (code) cnt.set(code, (cnt.get(code) || 0) + 1); }
   return cnt; }
 const pctTxt = v => v >= 10 ? v.toFixed(1) + '%' : v >= 1 ? v.toFixed(2) + '%' : v > 0 ? v.toFixed(3) + '%' : '0%';
-let stPref = 'all', stSort = 'pct', stOpen = new Set();
-seg('#sPref', stPref, v => { stPref = v; renderStats(); });
+// 称号：その市区町村の％で決まる
+const RANKS = [[0, '未踏の地', '#4a5361'], [0.0001, '足あと', '#8fb0ff'], [1, '見習い開拓者', '#14b8a6'], [5, '街の探検家', '#22c55e'], [10, 'ベテラン開拓者', '#f59e0b'], [25, '地元の達人', '#ff8a1f'], [50, '制覇マスター', '#e3261c'], [75, '伝説の開拓者', '#c026d3'], [100, '完全制覇', '#ffd166']];
+const rankOf = pv => { let k = 0; for (let i = 0; i < RANKS.length; i++) if (pv >= RANKS[i][0]) k = i; return k; };
+const nextOf = pv => RANKS.find(r => r[0] > pv && r[0] >= 1);
+function ttlEl(pv) { const r = RANKS[rankOf(pv)]; const e = document.createElement('span'); e.className = 'ttl'; const i = document.createElement('i'); i.style.background = r[2]; e.append(i, document.createTextNode(r[1])); return e; }
+function ringSvg(pv, size, sw, color) { const r = (size - sw) / 2, C = 2 * Math.PI * r, f = pv <= 0 ? 0 : Math.max(0.012, Math.min(1, pv / 100));
+  return `<svg viewBox="0 0 ${size} ${size}" aria-hidden="true"><circle cx="${size / 2}" cy="${size / 2}" r="${r}" fill="none" stroke="#2a313b" stroke-width="${sw}"/>` +
+    (f ? `<circle cx="${size / 2}" cy="${size / 2}" r="${r}" fill="none" stroke="${color}" stroke-width="${sw}" stroke-linecap="round" stroke-dasharray="${(C * f).toFixed(2)} ${C.toFixed(2)}"/>` : '') + '</svg>'; }
+let stPref = 'all', stSort = 'pct', stOpen = new Set(), stZero = false;
+const setStPref = seg('#sPref', stPref, v => { stPref = v; renderStats(); });
 seg('#sSort', stSort, v => { stSort = v; renderStats(); });
 async function openStats() {
-  try { await loadMuni(); } catch (e) { $('#stList').innerHTML = ''; const p = document.createElement('p'); p.textContent = e.message + '（電波のある所でもう一度開いて）'; $('#stList').appendChild(p); return; }
+  try { await loadMuni(); } catch (e) { $('#stHero').innerHTML = ''; const p = document.createElement('p'); p.textContent = e.message + '（電波のある所でもう一度開いて）'; $('#stHero').appendChild(p); return; }
   renderStats(); }
-function renderStats() {
-  if (!MUNI) return; const cnt = countMuni();
-  // 地図の中心の市区町村
-  const c = map.getCenter(), cm = findMuni(c.lat, c.lng), box = $('#stCenter'); box.innerHTML = '';
-  if (cm) { const n = cnt.get(cm.c) || 0; const a = document.createElement('div'); a.innerHTML = '地図の中心：<b></b><span class="pc"></span><span class="sub"></span>';
-    a.querySelector('b').textContent = cm.n; a.querySelector('.pc').textContent = pctTxt(n / cm.t * 100); a.querySelector('.sub').textContent = `塗ったマス ${n.toLocaleString()}／全部 ${cm.t.toLocaleString()}`; box.appendChild(a); }
-  else box.textContent = '地図の中心は京都・大阪・兵庫・奈良の外';
-  // 府県ごと
-  const pf = new Map(); for (const m of MUNI) { const v = pf.get(m.p) || [0, 0]; v[0] += cnt.get(m.c) || 0; v[1] += m.t; pf.set(m.p, v); }
-  const pe = $('#stPref'); pe.innerHTML = '';
-  for (const [p, v] of pf) { const d = document.createElement('div'); d.innerHTML = '<span></span><b></b>'; d.firstChild.textContent = p; d.lastChild.textContent = pctTxt(v[0] / v[1] * 100); pe.appendChild(d); }
-  // 政令市は区をまとめる
-  const groups = new Map();
-  for (const m of MUNI) { if (stPref !== 'all' && m.p !== stPref) continue;
+// 政令市は区をまとめる
+function muniGroups(cnt, pref) { const groups = new Map();
+  for (const m of MUNI) { if (pref !== 'all' && m.p !== pref) continue;
     const isWard = /市.+区$/.test(m.n); const key = isWard ? m.p + m.n.slice(0, m.n.indexOf('市') + 1) : m.p + m.n;
     const g = groups.get(key) || { name: isWard ? m.n.slice(0, m.n.indexOf('市') + 1) : m.n, p: m.p, n: 0, t: 0, wards: [], b: null, codes: [] };
     const n = cnt.get(m.c) || 0; g.n += n; g.t += m.t; g.codes.push(m.c);
     g.b = g.b ? [Math.min(g.b[0], m.b[0]), Math.min(g.b[1], m.b[1]), Math.max(g.b[2], m.b[2]), Math.max(g.b[3], m.b[3])] : m.b.slice();
-    if (isWard) g.wards.push({ name: m.n.slice(m.n.indexOf('市') + 1), n, t: m.t, b: m.b, codes: [m.c] }); groups.set(key, g); }
-  const arr = [...groups.values()];
-  const sorter = stSort === 'name' ? (a, b) => a.name.localeCompare(b.name, 'ja') : stSort === 'low' ? (a, b) => a.n / a.t - b.n / b.t : (a, b) => b.n / b.t - a.n / a.t;
+    if (isWard) g.wards.push({ name: m.n.slice(m.n.indexOf('市') + 1), full: m.n, p: m.p, n, t: m.t, b: m.b, codes: [m.c] }); groups.set(key, g); }
+  return [...groups.values()]; }
+function renderStats() {
+  if (!MUNI) return; const cnt = countMuni();
+  // いま地図で見ている市区町村
+  const c = map.getCenter(), cm = findMuni(c.lat, c.lng), hero = $('#stHero'); hero.innerHTML = '';
+  if (cm) { const n = cnt.get(cm.c) || 0, pv = n / cm.t * 100, rk = RANKS[rankOf(pv)], nx = nextOf(pv);
+    const rg = document.createElement('div'); rg.className = 'rg'; rg.innerHTML = ringSvg(pv, 132, 14, rk[2]) + '<div class="in"><b></b><small>制覇率</small></div>'; rg.querySelector('b').textContent = pctTxt(pv);
+    const tx = document.createElement('div'); tx.innerHTML = '<div class="hn">いま地図で見ている所</div><h3></h3>'; tx.querySelector('h3').textContent = cm.n; tx.appendChild(ttlEl(pv));
+    const nxd = document.createElement('div'); nxd.className = 'nx';
+    if (nx) { const need = Math.max(1, Math.ceil(nx[0] / 100 * cm.t - n)), prevT = RANKS[rankOf(pv)][0] >= 1 ? RANKS[rankOf(pv)][0] : 0;
+      nxd.innerHTML = `次の称号「<b></b>」（${nx[0]}%）まで あと<b>${need.toLocaleString()}</b>マス<div class="nbar"><i></i></div>`; nxd.querySelector('b').textContent = nx[1];
+      nxd.querySelector('.nbar i').style.width = Math.max(2, Math.min(100, (pv - prevT) / (nx[0] - prevT) * 100)) + '%'; }
+    else nxd.textContent = 'ここは完全制覇！';
+    const sub = document.createElement('div'); sub.className = 'nx'; sub.style.color = 'var(--sub)'; sub.textContent = `塗ったマス ${n.toLocaleString()}／${cm.t.toLocaleString()}`;
+    tx.append(nxd, sub);
+    const acts = document.createElement('div'); acts.className = 'acts';
+    const b1 = document.createElement('button'); b1.textContent = '境界を地図で見る'; b1.addEventListener('click', () => showMuni({ name: cm.n, n, t: cm.t, codes: [cm.c], b: cm.b }));
+    const b2 = document.createElement('button'); b2.className = 'pri'; b2.textContent = 'ここを塗るルート'; b2.addEventListener('click', () => { setTab('plan'); if (mode !== 'vPlan') $('#bBack').click(); flyToCross(c.lat, c.lng, Math.max(map.getZoom(), 14)); });
+    acts.append(b1, b2); hero.append(rg, tx, acts); }
+  else { const p = document.createElement('p'); p.textContent = '地図の真ん中が京都・大阪・兵庫・奈良の外。地図を動かすと、その市区町村の制覇率が出る'; hero.appendChild(p); }
+  // 合計
+  let touched = 0, b10 = 0, b50 = 0; for (const m of MUNI) { const n = cnt.get(m.c) || 0; if (n) touched++; if (n / m.t >= 0.1) b10++; if (n / m.t >= 0.5) b50++; }
+  const tot = $('#stTot'); tot.innerHTML = '';
+  for (const [v, l] of [[painted.size.toLocaleString(), '塗ったマス'], [`${touched}<small style="font-size:12px;color:var(--sub)">/${MUNI.length}</small>`, '行った市区町村'], [`${b10}`, 'ベテラン以上']]) {
+    const d = document.createElement('div'); d.innerHTML = `<b>${v}</b><span>${l}</span>`; tot.appendChild(d); }
+  // 府県（押すと絞り込み）
+  const pf = new Map(); for (const m of MUNI) { const v = pf.get(m.p) || [0, 0]; v[0] += cnt.get(m.c) || 0; v[1] += m.t; pf.set(m.p, v); }
+  const pe = $('#stPref'); pe.innerHTML = '';
+  for (const [p, v] of pf) { const pv = v[0] / v[1] * 100, b = document.createElement('button'); b.setAttribute('aria-pressed', String(stPref === p));
+    b.innerHTML = ringSvg(pv, 58, 8, RANKS[rankOf(pv)][2]) + '<div><span class="pn"></span><span class="pp"></span><span class="pc"></span></div>';
+    b.querySelector('.pn').textContent = p; b.querySelector('.pp').textContent = pctTxt(pv); b.querySelector('.pc').textContent = `${v[0].toLocaleString()}マス`;
+    b.addEventListener('click', () => { stPref = stPref === p ? 'all' : p; setStPref(stPref); renderStats(); $('#stList').scrollIntoView({ behavior: 'smooth', block: 'start' }); }); pe.appendChild(b); }
+  // 次に狙う：次の称号まで少ないマスで届く所（近い所を優先）
+  const nexts = []; for (const m of MUNI) { const n = cnt.get(m.c) || 0; if (!n) continue; const pv = n / m.t * 100, nx = nextOf(pv); if (!nx) continue;
+    const need = Math.max(1, Math.ceil(nx[0] / 100 * m.t - n)), mx = (m.b[0] + m.b[2]) / 2, my = (m.b[1] + m.b[3]) / 2, d = hav(c.lat, c.lng, my, mx);
+    nexts.push({ m, need, nx, sc: need * (1 + d / 8000) }); }
+  nexts.sort((a, b) => a.sc - b.sc); const ne = $('#stNext'); ne.innerHTML = '';
+  for (const x of nexts.slice(0, 3)) { const b = document.createElement('button');
+    b.innerHTML = `<span class="ic">${x.nx[0]}%</span><span class="tx"><b></b><span></span></span><span class="go">地図 ›</span>`;
+    b.querySelector('.tx b').textContent = x.m.n; b.querySelector('.tx span').textContent = `あと${x.need.toLocaleString()}マスで「${x.nx[1]}」`;
+    b.addEventListener('click', () => showMuni({ name: x.m.n, n: cnt.get(x.m.c) || 0, t: x.m.t, codes: [x.m.c], b: x.m.b })); ne.appendChild(b); }
+  if (!nexts.length) { const p = document.createElement('p'); p.className = 'note'; p.textContent = 'まだ塗ったマスがない。Bumpから取り込むか、走って塗ると出てくる'; ne.appendChild(p); }
+  // ランキング
+  const arr = muniGroups(cnt, stPref);
+  const sorter = stSort === 'name' ? (a, b) => a.name.localeCompare(b.name, 'ja') : stSort === 'low' ? (a, b) => (!a.n - !b.n) || a.n / a.t - b.n / b.t : (a, b) => b.n / b.t - a.n / a.t;
   arr.sort(sorter);
   const L = $('#stList'); L.innerHTML = '';
-  const row = (g, ward, key) => { const b = document.createElement('button'); b.className = 'r' + (ward ? ' ward' : '');
-    const pv = g.n / g.t * 100;
-    b.innerHTML = '<span class="nm"></span><span class="pv"></span><span class="bar"><i></i></span><span class="sub"></span>';
+  const row = (g, ward, key, rank) => { const b = document.createElement('button'); b.className = 'r' + (ward ? ' ward' : '');
+    const pv = g.n / g.t * 100, col = RANKS[rankOf(pv)][2];
+    b.innerHTML = '<span class="rk"></span><span class="nm"></span><span class="pv"></span><span class="bar"><i></i></span><span class="sub"></span>';
+    const rk = b.querySelector('.rk'); if (rank) { rk.textContent = rank; if (rank <= 3 && stSort === 'pct' && g.n) rk.classList.add('m' + rank); } else rk.style.visibility = 'hidden';
     b.querySelector('.nm').textContent = g.name; if (!ward && stPref === 'all') { const sm = document.createElement('small'); sm.textContent = g.p; b.querySelector('.nm').appendChild(sm); }
-    b.querySelector('.pv').textContent = pctTxt(pv); b.querySelector('.bar i').style.width = Math.min(100, Math.max(pv > 0 ? 1.5 : 0, pv)) + '%';
-    b.querySelector('.sub').textContent = `塗ったマス ${g.n.toLocaleString()}／${g.t.toLocaleString()}` + (g.wards && g.wards.length ? (stOpen.has(key) ? '　▲ 区をたたむ' : '　▼ 区ごとに見る') : '　地図で見る ›');
+    b.querySelector('.pv').textContent = pctTxt(pv); const bi = b.querySelector('.bar i'); bi.style.width = Math.min(100, Math.max(pv > 0 ? 1.5 : 0, pv)) + '%'; bi.style.background = col;
+    const sub = b.querySelector('.sub'); sub.appendChild(ttlEl(pv)); sub.append(`${g.n.toLocaleString()}／${g.t.toLocaleString()}マス` + (g.wards && g.wards.length ? (stOpen.has(key) ? '　▲ 区をたたむ' : '　▼ 区ごと') : '　地図 ›'));
     b.addEventListener('click', () => { if (g.wards && g.wards.length && !ward) { if (stOpen.has(key)) stOpen.delete(key); else stOpen.add(key); renderStats(); return; } showMuni(g); });
     L.appendChild(b); };
-  for (const g of arr) { const key = g.p + g.name; row(g, false, key);
-    if (g.wards.length && stOpen.has(key)) { const all = document.createElement('button'); all.className = 'r ward'; all.innerHTML = '<span class="nm"></span><span class="pv">›</span>'; all.querySelector('.nm').textContent = g.name + '全体を地図で見る'; all.addEventListener('click', () => showMuni(g)); L.appendChild(all);
-      [...g.wards].sort(sorter).forEach(w => row(w, true)); } }
+  const shown = stSort === 'name' || stZero ? arr : arr.filter(g => g.n > 0), zeros = arr.length - arr.filter(g => g.n > 0).length;
+  shown.forEach((g, k) => { const key = g.p + g.name; row(g, false, key, stSort === 'name' ? 0 : k + 1);
+    if (g.wards.length && stOpen.has(key)) { const all = document.createElement('button'); all.className = 'r ward'; all.innerHTML = '<span class="rk" style="visibility:hidden"></span><span class="nm"></span><span class="pv">›</span>'; all.querySelector('.nm').textContent = g.name + '全体を地図で見る'; all.addEventListener('click', () => showMuni(g)); L.appendChild(all);
+      [...g.wards].sort(sorter).forEach(w => row(w, true)); } });
+  if (stSort !== 'name' && zeros) { const mb = document.createElement('button'); mb.className = 'more sm'; mb.textContent = stZero ? 'まだ塗っていない所を隠す' : `まだ塗っていない${zeros}市区町村も見る`; mb.addEventListener('click', () => { stZero = !stZero; renderStats(); }); L.appendChild(mb); }
   if (!arr.length) L.textContent = 'なし'; }
+// 地図で色分け（市区町村ごとの制覇率）
+function showChoro(on) { document.body.classList.toggle('choro', on); if (!ready) return;
+  if (!on) { if (map.getSource('muniC')) map.getSource('muniC').setData(empty()); return; }
+  const cnt = countMuni(), feats = MUNI.map(m => ({ type: 'Feature', properties: { pv: (cnt.get(m.c) || 0) / m.t * 100 }, geometry: { type: 'MultiPolygon', coordinates: m.g } }));
+  if (!map.getSource('muniC')) { map.addSource('muniC', { type: 'geojson', data: empty() });
+    map.addLayer({ id: 'muniC', type: 'fill', source: 'muniC', paint: { 'fill-color': ['interpolate', ['linear'], ['get', 'pv'], 0, '#4a5361', 0.001, '#8fb0ff', 1, '#14b8a6', 5, '#22c55e', 10, '#f59e0b', 25, '#ff8a1f', 50, '#e3261c'], 'fill-opacity': ['case', ['>', ['get', 'pv'], 0], 0.45, 0.12] } });
+    map.addLayer({ id: 'muniC-line', type: 'line', source: 'muniC', paint: { 'line-color': '#ffffff', 'line-width': 0.8, 'line-opacity': 0.7 } }); }
+  map.getSource('muniC').setData({ type: 'FeatureCollection', features: feats }); }
+$('#bChoro').addEventListener('click', async () => { try { await loadMuni(); } catch (e) { toast(e.message); return; } setTab('map'); showChoro(true);
+  const c = map.getCenter(); map.easeTo({ zoom: Math.min(map.getZoom(), 10.2), center: [c.lng, c.lat] }); toast('市区町村を制覇率で色分けした', 2200); });
+$('#bChoroOff').addEventListener('click', () => showChoro(false));
 function showMuni(g) {
   setTab('map');
   const feats = MUNI.filter(m => g.codes.includes(m.c)).map(m => ({ type: 'Feature', properties: {}, geometry: { type: 'MultiPolygon', coordinates: m.g } }));
@@ -1286,7 +1380,7 @@ function applyFogStyle() { if (!ready || !map.getLayer('fog')) return;
   const [c0, c1] = FOGC[S.fogColor] || FOGC.blue, a = Math.max(0.1, Math.min(0.9, (S.fogAlpha ?? 45) / 100)), on = nav && !free, f = on ? 0.55 : 1;
   map.setPaintProperty('fog', 'fill-color', ['match', ['get', 'k'], 2, '#ff8a1f', 3, '#9aa3ae', 0, c1, c0]);
   map.setPaintProperty('fog', 'fill-opacity', ['match', ['get', 'k'], 2, on ? 0.3 : 0.5, 3, on ? 0.18 : 0.4, 0, Math.min(0.95, a + 0.05) * f, a * f]);
-  map.setPaintProperty('fogU', 'fill-color', c0); map.setPaintProperty('fogU', 'fill-opacity', a * f);
+  map.setPaintProperty('fogU', 'raster-opacity', a * f); if (unionShown && fogCvKey && !fogCvKey.startsWith(S.fogColor + '|')) drawFogCanvas(true);
   const lg = $$('#legend span i'); if (lg[1]) lg[1].style.background = c1; if (lg[2]) lg[2].style.background = c0; }
 { const box = $('#fogColors');
   for (const [k, v] of Object.entries(FOGC)) { const b = document.createElement('button'); b.style.background = v[0]; b.setAttribute('aria-label', v[2]); b.title = v[2]; b.dataset.v = k;
@@ -1307,14 +1401,20 @@ seg('#sBreak', String(S.breakMin ?? 120), v => { S.breakMin = +v; saveS(); });
 /* ---------- 速度と制限速度 ---------- */
 let spdPrev = null, overN = 0, overSaidAt = 0, slowSince = 0, lastBreakAt = 0;
 function limitNow() { if (!R || free || !R.lims || !R.lims.length) return 0; let l = 0; for (const [d, v] of R.lims) { if (d <= R.prog + 5) l = v; else break; } return l; }
-function updSpeed(la, lo, speed) {
+const spdBuf = [];
+function updSpeed(la, lo, speed, acc) {
   const now = Date.now(); let kmh = null;
+  // GPSの速度があればそれを使う。なければ位置の差から（精度が悪い・間隔が短すぎる時は使わない）
   if (speed != null && speed >= 0 && isFinite(speed)) kmh = speed * 3.6;
-  else if (spdPrev && now - spdPrev[2] > 500) kmh = hav(spdPrev[0], spdPrev[1], la, lo) / ((now - spdPrev[2]) / 1000) * 3.6;
-  spdPrev = [la, lo, now];
+  else if (spdPrev && now - spdPrev[2] > 900 && (acc == null || acc < 35)) { const d = hav(spdPrev[0], spdPrev[1], la, lo); kmh = d < (acc || 10) * 0.6 ? 0 : d / ((now - spdPrev[2]) / 1000) * 3.6; }
+  if (acc == null || acc < 35 || !spdPrev) spdPrev = [la, lo, now];
   if (kmh == null || !isFinite(kmh)) return; kmh = Math.min(199, Math.max(0, kmh));
+  // 跳ねを抑える：直近3回の真ん中の値、さらに少しなめらかに
+  spdBuf.push(kmh); if (spdBuf.length > 3) spdBuf.shift(); const med = spdBuf.slice().sort((a, b) => a - b)[spdBuf.length >> 1];
+  const shown = updSpeed.v == null ? med : updSpeed.v * 0.35 + med * 0.65; updSpeed.v = shown < 1.5 ? 0 : shown; kmh = updSpeed.v;
   $('#spdV').textContent = Math.round(kmh);
-  const lim = limitNow(), li = $('#spdLim'); li.hidden = !lim; if (lim) li.textContent = lim;
+  const motor = !planArgs || !planArgs.mode || planArgs.mode === 'moto' || planArgs.mode === 'car';
+  const lim = motor ? limitNow() : 0, li = $('#spdLim'); li.hidden = !lim; if (lim) li.textContent = lim;
   overN = lim && kmh > lim + 5 ? overN + 1 : 0; $('#spd').classList.toggle('over', overN >= 2);
   if (overN >= 3 && S.spdWarn !== false && now - overSaidAt > 90000) { overSaidAt = now; speak(`制限速度は${lim}キロです`); }
   // 休憩：5分止まっていたら休憩したとみなす
@@ -1343,48 +1443,111 @@ function showRecent() { const list = $('#seList'); list.textContent = ''; const 
     b.addEventListener('click', () => { mSearch.classList.remove('on'); if (nav) setFollow(false); map.jumpTo({ center: [it.lon, it.lat], zoom: Math.max(map.getZoom(), 14.5) }); toast(it.n, 1500); }); list.appendChild(b); }
   const c = document.createElement('button'); c.className = 'sm'; c.textContent = '履歴を消す'; c.addEventListener('click', () => { S.recent = []; saveS(); list.textContent = ''; }); list.appendChild(c); }
 
-/* ---------- 指で範囲を描く（自由に囲む／円で囲む） ---------- */
+/* ---------- 指で範囲を描く：パネルを閉じて地図だけにする → 描いたらパネルに戻る ---------- */
 const drawEl = $('#draw'), cv = $('#drawC'), cx = cv.getContext('2d');
 let drawMode = 'free', drawPts = [], drawing = false, circleC = null;
-seg('#sDrawMode', drawMode, v => { drawMode = v; $('#drawMsg').textContent = v === 'circle' ? '真ん中から外へ指をすべらせて円を描く' : '塗りたい所を指でぐるっと囲む'; clearDraw(); });
+const DRAWMSG = { free: ['塗りたい所を指でぐるっと囲む', '指を離すと範囲が決まる'], circle: ['真ん中を押して、外へ指をすべらせる', '指を離すと円が決まる'], pan: ['地図を動かして場所を決める', '決まったら下の「描く」を押す'] };
+function drawMsg() { const k = drawEl.classList.contains('pan') ? 'pan' : drawMode; $('#drawMsg').textContent = DRAWMSG[k][0]; $('#drawSub').textContent = DRAWMSG[k][1]; }
+seg('#sDrawMode', drawMode, v => { drawMode = v; setPan(false); clearDraw(); drawMsg(); });
+function setPan(on) { drawEl.classList.toggle('pan', on); $('#bDrawPan').setAttribute('aria-pressed', String(on)); $('#bDrawPan span').textContent = on ? '描く' : '地図を動かす'; drawMsg(); }
+$('#bDrawPan').addEventListener('click', () => setPan(!drawEl.classList.contains('pan')));
 function clearDraw() { const r = window.devicePixelRatio || 1; cv.width = innerWidth * r; cv.height = innerHeight * r; cx.setTransform(r, 0, 0, r, 0, 0); cx.clearRect(0, 0, innerWidth, innerHeight); drawPts = []; circleC = null; }
-function paintDraw() { cx.clearRect(0, 0, innerWidth, innerHeight); cx.lineWidth = 4; cx.strokeStyle = '#ff8a1f'; cx.fillStyle = 'rgba(255,138,31,.18)'; cx.setLineDash([]);
-  if (drawMode === 'circle' && circleC && drawPts.length) { const p = drawPts[drawPts.length - 1], r = Math.hypot(p[0] - circleC[0], p[1] - circleC[1]); cx.beginPath(); cx.arc(circleC[0], circleC[1], r, 0, Math.PI * 2); cx.fill(); cx.stroke(); return; }
-  if (drawPts.length < 2) return; cx.beginPath(); cx.moveTo(drawPts[0][0], drawPts[0][1]); for (const p of drawPts) cx.lineTo(p[0], p[1]); if (!drawing) cx.closePath(); cx.fill(); cx.stroke(); }
-$('#bDraw').addEventListener('click', () => { if (nav) { toast('ナビ中は描けない'); return; } if (curTab !== 'plan') setTab('plan'); drawEl.classList.add('on'); clearDraw(); toast(drawMode === 'circle' ? '真ん中から外へ指をすべらせる' : '指でぐるっと囲む', 2500); });
-$('#bDrawCancel').addEventListener('click', () => { drawEl.classList.remove('on'); clearDraw(); });
+function paintDraw() { cx.clearRect(0, 0, innerWidth, innerHeight); cx.lineWidth = 4; cx.lineJoin = 'round'; cx.lineCap = 'round'; cx.strokeStyle = '#ff8a1f'; cx.fillStyle = 'rgba(255,138,31,.2)'; cx.setLineDash([]);
+  if (drawMode === 'circle' && circleC && drawPts.length) { const p = drawPts[drawPts.length - 1], r = Math.hypot(p[0] - circleC[0], p[1] - circleC[1]); cx.beginPath(); cx.arc(circleC[0], circleC[1], r, 0, Math.PI * 2); cx.fill(); cx.stroke();
+    cx.fillStyle = '#ff8a1f'; cx.beginPath(); cx.arc(circleC[0], circleC[1], 5, 0, Math.PI * 2); cx.fill(); return; }
+  if (drawPts.length < 2) return; cx.beginPath(); cx.moveTo(drawPts[0][0], drawPts[0][1]); for (const p of drawPts) cx.lineTo(p[0], p[1]); if (!drawing) cx.closePath(); cx.fill(); cx.stroke();
+  if (drawing && drawPts.length > 6) { cx.setLineDash([6, 6]); cx.lineWidth = 2; cx.beginPath(); const a = drawPts[drawPts.length - 1]; cx.moveTo(a[0], a[1]); cx.lineTo(drawPts[0][0], drawPts[0][1]); cx.stroke(); } }
+function enterDraw() {
+  if (nav) { toast('ナビ中は描けない'); return; }
+  if (curTab !== 'plan') setTab('plan');
+  if (mode !== 'vPlan') view('vPlan');
+  clearSug(); document.body.classList.add('drawing'); drawEl.classList.add('on'); setPan(false); clearDraw(); drawMsg();
+}
+function exitDraw() { document.body.classList.remove('drawing'); drawEl.classList.remove('on', 'pan'); clearDraw(); }
+function cancelDraw() { exitDraw(); if (!S.area) setAM('cross'); else setAM('draw'); setSnap('open'); }
+$('#bDrawCancel').addEventListener('click', cancelDraw);
+$('#bRedraw').addEventListener('click', enterDraw);
 cv.addEventListener('pointerdown', e => { e.preventDefault(); cv.setPointerCapture(e.pointerId); drawing = true; drawPts = [[e.clientX, e.clientY]]; circleC = [e.clientX, e.clientY]; paintDraw(); });
 cv.addEventListener('pointermove', e => { if (!drawing) return; const l = drawPts[drawPts.length - 1]; if (Math.hypot(e.clientX - l[0], e.clientY - l[1]) < 5) return; drawPts.push([e.clientX, e.clientY]); paintDraw(); });
 cv.addEventListener('pointerup', () => { if (!drawing) return; drawing = false; paintDraw(); finishDraw(); });
 cv.addEventListener('pointercancel', () => { drawing = false; clearDraw(); });
 function polyKm2(pts) { const lat0 = pts[0][0] * RAD, kx = 111.32 * Math.cos(lat0), ky = 110.57; let a = 0;
   for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) a += (pts[j][1] * kx) * (pts[i][0] * ky) - (pts[i][1] * kx) * (pts[j][0] * ky); return Math.abs(a / 2); }
+function drawFail(msg) { toast(msg, 2600); clearDraw(); }
 function finishDraw() {
   const r = $('#map').getBoundingClientRect(); let ll = [];
-  if (drawMode === 'circle') { if (!circleC || drawPts.length < 2) { toast('もう少し大きく、指をすべらせて'); clearDraw(); return; }
+  if (drawMode === 'circle') { if (!circleC || drawPts.length < 2) return drawFail('真ん中を押したまま、外へ指をすべらせて');
     const p = drawPts[drawPts.length - 1], c = map.unproject([circleC[0] - r.left, circleC[1] - r.top]), e = map.unproject([p[0] - r.left, p[1] - r.top]);
-    const rad = hav(c.lat, c.lng, e.lat, e.lng); if (rad < 120) { toast('円が小さすぎる。もう少し大きく'); clearDraw(); return; }
+    const rad = hav(c.lat, c.lng, e.lat, e.lng); if (rad < 120) return drawFail('円が小さすぎる。もう少し大きく');
     for (let k = 0; k < 48; k++) { const t = k / 48 * 2 * Math.PI; ll.push([c.lat + rad * Math.cos(t) / 111320, c.lng + rad * Math.sin(t) / (111320 * Math.cos(c.lat * RAD))]); } }
-  else { if (drawPts.length < 8) { toast('指でぐるっと囲んで'); clearDraw(); return; }
+  else { if (drawPts.length < 8) return drawFail('指を離さずに、ぐるっと囲んで');
     ll = drawPts.map(p => { const q = map.unproject([p[0] - r.left, p[1] - r.top]); return [+q.lat.toFixed(6), +q.lng.toFixed(6)]; }); }
   const km2 = polyKm2(ll);
-  if (km2 < 0.05) { toast('範囲が小さすぎる'); clearDraw(); return; }
-  if (km2 > 55) { toast('範囲が広すぎる（半径4kmくらいまで）。小さく囲み直して', 4000); clearDraw(); return; }
-  S.area = { pts: ll, km2 }; saveS(); drawEl.classList.remove('on'); clearDraw(); drawArea();
+  if (km2 < 0.05) return drawFail('範囲が小さすぎる。地図を縮小するか、大きく囲んで');
+  if (km2 > 55) return drawFail('範囲が広すぎる（半径4kmくらいまで）。地図を拡大して小さく囲んで');
+  S.area = { pts: ll, km2 }; saveS(); exitDraw(); setAM('draw'); setSnap('open');
   const lats = ll.map(p => p[0]), lons = ll.map(p => p[1]);
-  map.fitBounds([[Math.min(...lons), Math.min(...lats)], [Math.max(...lons), Math.max(...lats)]], { padding: { top: 60, bottom: ($('#sheet').offsetHeight || 300) + 20, left: 30, right: 70 }, duration: 500 });
+  requestAnimationFrame(() => map.fitBounds([[Math.min(...lons), Math.min(...lats)], [Math.max(...lons), Math.max(...lats)]], { padding: { top: 70, bottom: sheetVis() + 24, left: 30, right: 70 }, duration: 500, maxZoom: 16 }));
+  toast('範囲を決めた', 1800);
 }
 function drawArea() {
-  document.body.classList.toggle('hasarea', !!S.area); updEst();
+  const on = !!S.area && S.areaMode === 'draw'; document.body.classList.toggle('hasarea', !!S.area); updEst();
   if (ready) { if (!map.getSource('area')) { map.addSource('area', { type: 'geojson', data: empty() });
       map.addLayer({ id: 'area-fill', type: 'fill', source: 'area', paint: { 'fill-color': '#ff8a1f', 'fill-opacity': 0.1 } });
       map.addLayer({ id: 'area-line', type: 'line', source: 'area', paint: { 'line-color': '#ff8a1f', 'line-width': 3, 'line-dasharray': [2, 1.2] } }); }
-    map.getSource('area').setData(S.area ? { type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: [S.area.pts.map(p => [p[1], p[0]]).concat([[S.area.pts[0][1], S.area.pts[0][0]]])] } } : empty()); }
-  if (!S.area) return;
+    map.getSource('area').setData(on && curTab === 'plan' && mode === 'vPlan' ? { type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: [S.area.pts.map(p => [p[1], p[0]]).concat([[S.area.pts[0][1], S.area.pts[0][0]]])] } } : empty()); }
+  $('#bAreaClear').hidden = !S.area; $('#bRedraw').textContent = S.area ? '描き直す' : '描く';
+  if (!S.area) { $('#areaTxt').textContent = 'まだ描いていない。「描く」を押して、地図を指でぐるっと囲む'; updPeek(); return; }
   let n = 0; try { for (const c of h3.polygonToCells(S.area.pts, 10)) if (!painted.has(c) && (S.unknownIsFog || fogKnown.has(c))) n++; } catch (e) {}
-  $('#areaTxt').textContent = `描いた範囲 約${S.area.km2.toFixed(1)}km²・未開拓 約${n.toLocaleString()}マス（中を全部回るルートを作る）`; }
+  S.areaCells = n; $('#areaTxt').textContent = `囲んだ範囲 ${S.area.km2.toFixed(2)}km²・未開拓 約${n.toLocaleString()}マス。中を全部回るルートを作る`; updPeek(); }
 $('#bAreaClear').addEventListener('click', () => { S.area = null; saveS(); drawArea(); });
 window.addEventListener('resize', () => { if (drawEl.classList.contains('on')) { clearDraw(); } });
+
+/* ---------- 塗る場所の決め方（十字・指で囲む・おすすめ） ---------- */
+const setAMUI = radio('#sArea', S.areaMode, v => {
+  if (v === 'draw') { setAM('draw'); enterDraw(); return; }
+  if (v === 'suggest') { setAM('suggest'); runSuggest(); return; }
+  setAM('cross'); });
+function setAM(v) { S.areaMode = v; saveS(); document.body.dataset.am = v; setAMUI(v); if (v !== 'suggest') clearSug(); $('#budRow').hidden = v === 'draw' && !!S.area; drawArea(); updEst(); updPeek(); }
+$('#bSugAgain').addEventListener('click', runSuggest);
+
+/* ---------- パネルの開け閉め（地図を動かすと自動で下にしまう） ---------- */
+function sheetVis() { if (getComputedStyle(sheet).display === 'none') return 0; return Math.max(0, innerHeight - sheet.getBoundingClientRect().top); }
+function setSnap(st) { const peek = st === 'peek' && (mode === 'vPlan' || mode === 'vResult'); sheet.classList.toggle('peek', peek); sheet.classList.toggle('open', !peek); if (!peek) sheet.scrollTop = 0; updMapB(); }
+function updPeek() { if (!$('#pkTitle')) return; const M = MODES[S.mode];
+  const t = S.areaMode === 'draw' ? (S.area ? '囲んだ範囲を塗る' : '指で囲む') : S.areaMode === 'suggest' ? 'おすすめから選ぶ' : '十字の周りを塗る';
+  const sub = S.areaMode === 'draw' && S.area ? `${M.name}・${S.area.km2.toFixed(2)}km²・約${(S.areaCells || 0).toLocaleString()}マス` : `${M.name}・${S.budget}km・約${fmtTime(S.budget)}` + (S.areaMode === 'cross' && estTxt ? '・' + estTxt : '');
+  $('#pkTitle').textContent = t; $('#pkSub').textContent = sub; }
+{ let y0 = null, t0 = 0, moved = false; const g = $('#grab');
+  g.addEventListener('pointerdown', e => { y0 = e.clientY; t0 = Date.now(); moved = false; g.setPointerCapture(e.pointerId); });
+  g.addEventListener('pointermove', e => { if (y0 == null) return; if (Math.abs(e.clientY - y0) > 8) moved = true; });
+  g.addEventListener('pointerup', e => { if (y0 == null) return; const dy = e.clientY - y0; y0 = null;
+    if (!moved) setSnap(sheet.classList.contains('peek') ? 'open' : 'peek'); else setSnap(dy > 0 ? 'peek' : 'open'); });
+  g.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setSnap(sheet.classList.contains('peek') ? 'open' : 'peek'); } });
+  // しまった状態の帯をタップ・上に引くと開く
+  for (const el of [$('#peek'), $('#vResult .rhead')]) { let yy = null;
+    el.addEventListener('pointerdown', e => { if (e.target.closest('button')) return; yy = e.clientY; });
+    el.addEventListener('pointerup', e => { if (yy == null) return; const dy = e.clientY - yy; yy = null; if (sheet.classList.contains('peek') && dy < 12) setSnap('open'); }); }
+  // パネルの中身を下に引っぱったら（いちばん上で）しまう
+  let sy = null; sheet.addEventListener('touchstart', e => { sy = sheet.scrollTop <= 0 && !e.target.closest('input,.seg,.amodes,.vmodes') ? e.touches[0].clientY : null; }, { passive: true });
+  sheet.addEventListener('touchend', e => { if (sy == null) return; const dy = e.changedTouches[0].clientY - sy; sy = null; if (dy > 90 && sheet.classList.contains('open') && (mode === 'vPlan' || mode === 'vResult')) setSnap('peek'); }, { passive: true }); }
+map.on('dragstart', () => { if (curTab === 'plan' && !nav && !document.body.classList.contains('drawing') && (mode === 'vPlan' || mode === 'vResult')) setSnap('peek'); });
+map.on('zoomstart', e => { if (e.originalEvent && curTab === 'plan' && !nav && (mode === 'vPlan' || mode === 'vResult')) setSnap('peek'); });
+// 地図の著作権表示・現在地ボタンなどを、下のタブ・パネルに重ねない
+// 十字は「見えている地図」の真ん中に置く。パネルを開け閉めしても、十字の下の場所は変えない
+let crossYv = null, crossOn = false;
+function updMapB() { requestAnimationFrame(() => { const tabs = $('#tabs'); let top = innerHeight;
+  for (const el of [tabs, sheet]) { if (!el || getComputedStyle(el).display === 'none') continue; top = Math.min(top, el.getBoundingClientRect().top); }
+  const mb = Math.max(0, innerHeight - top); document.documentElement.style.setProperty('--mapB', mb + 'px');
+  const y = Math.round(Math.max(120, Math.min(innerHeight * 0.5, (innerHeight - mb) / 2 + 18)));
+  const on = curTab === 'plan' && mode === 'vPlan' && S.areaMode === 'cross' && !nav && !document.body.classList.contains('drawing');
+  if (on && ready) { const old = crossOn ? crossYv : innerHeight / 2; if (old != null && Math.abs(old - y) > 2 && !map.isMoving()) map.panBy([0, old - y], { duration: 0 }); }
+  document.documentElement.style.setProperty('--crossY', y + 'px'); const changed = y !== crossYv; crossYv = y; crossOn = on; if (changed) updEst(); }); }
+function crossLL() { const r = $('#map').getBoundingClientRect(); const q = map.unproject([innerWidth / 2 - r.left, (crossYv || innerHeight * 0.36) - r.top]); return [q.lat, q.lng]; }
+function flyToCross(lat, lon, zoom) { setAM('cross'); setSnap('open'); requestAnimationFrame(() => requestAnimationFrame(() => { crossOn = true; map.flyTo({ center: [lon, lat], zoom, offset: [0, Math.round((crossYv || innerHeight * 0.36) - innerHeight / 2)] }); })); }
+try { new ResizeObserver(updMapB).observe(sheet); } catch (e) {}
+new MutationObserver(updMapB).observe(document.body, { attributes: true, attributeFilter: ['class', 'data-tab', 'data-view'] });
+document.body.dataset.am = S.areaMode; setAMUI(S.areaMode); drawArea(); updPeek();
 setTab('map');
-window.__bn = { drawArea, applyFogStyle, get S() { return S; }, setTab, goBack, get tab() { return curTab; }, roadAlign, edgeAlign, autoAlign, priorFix, onFix: (...a) => onFix(...a), get R() { return R; }, doPlan, startNav, stopNav, painted, map, IMP, snap, classifyCells, cellGeom, cellsInView, applyStatus, setCenter: (lat, lon, z) => map.jumpTo({ center: [lon, lat], zoom: z || 14 }) };
+window.__bn = { setAM, setMode, setSnap, enterDraw, sheetVis, get mode() { return mode; }, drawArea, applyFogStyle, get S() { return S; }, setTab, goBack, get tab() { return curTab; }, roadAlign, edgeAlign, autoAlign, priorFix, onFix: (...a) => onFix(...a), get R() { return R; }, doPlan, startNav, stopNav, painted, map, IMP, snap, classifyCells, cellGeom, cellsInView, applyStatus, setCenter: (lat, lon, z) => map.jumpTo({ center: [lon, lat], zoom: z || 14 }) };
 }
