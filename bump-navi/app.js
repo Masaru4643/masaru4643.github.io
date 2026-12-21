@@ -226,7 +226,7 @@ $('#bFog').addEventListener('click', () => { fogOn = !fogOn; $('#bFog').setAttri
 let worker = null, reqId = 0; const pending = new Map();
 function getWorker() {
   if (worker) return worker;
-  worker = new Worker('worker.js?v=3.8.2');
+  worker = new Worker('worker.js?v=3.9.0');
   worker.onmessage = ev => { const m = ev.data;
     if (m.type === 'progress') { $('#busyMsg').textContent = m.msg; if (m.pct != null) $('#prog i').style.width = m.pct + '%'; return; }
     const p = pending.get(m.id); if (!p) return; pending.delete(m.id);
@@ -694,7 +694,8 @@ function applyStatus(P, F) { snapSave('取り込み前'); const Pset = new Set(P
   for (const c of P) { if (!painted.has(c)) { painted.add(c); np++; } fogKnown.delete(c); }
   for (const c of F) { if (Pset.has(c)) continue; if (painted.has(c)) painted.delete(c); if (!fogKnown.has(c)) { fogKnown.add(c); nf++; } }
   store.set('painted', [...painted]); unionDirty = true; mirrorSave(); saveFog(); refreshFog(); dataNote(); if (np || nf) setTimeout(() => snapSave('取り込み後'), 1500); return { np, nf }; }
-$('#bExport').addEventListener('click', () => download(new Blob([JSON.stringify({ app: 'bump-kaitaku-nav', version: 3, saved: new Date().toString(), painted: [...painted], fog: [...fogKnown], pins })], { type: 'application/json' }), `bump-kaitaku-backup-${today()}.json`));
+$('#bExport').addEventListener('click', () => exportBackup());
+function exportBackup() { store.set('lastExport', Date.now()); $('#bkHint') && $('#bkHint').classList.remove('on'); download(new Blob([JSON.stringify({ app: 'bump-kaitaku-nav', version: 3, saved: new Date().toString(), painted: [...painted], fog: [...fogKnown], pins })], { type: 'application/json' }), `bump-kaitaku-backup-${today()}.json`); }
 holdBtn($('#bReset'), 3000, async () => {
   await snapSave('全部消す前'); painted = new Set(); fogKnown = new Set(); store.set('painted', []); store.set('fog', []); unionDirty = true; mirrorSave(); refreshFog(); openSet(); $('#resetNote').textContent = '消した（下の「復元できる記録」から元に戻せる）';
 });
@@ -1699,6 +1700,57 @@ document.getElementById('mSet') && new MutationObserver(() => { if ($('#mSet').c
 
 /* ---------- 閉じたページの入力欄から外す（iPhoneで連絡先の自動入力が出たままになっていた） ---------- */
 for (const m of document.querySelectorAll('.modal, .tabpage')) new MutationObserver(() => { if (m.classList.contains('on')) return; const a = document.activeElement; if (a && m.contains(a) && a.blur) a.blur(); }).observe(m, { attributes: true, attributeFilter: ['class'] });
-const APP_VER = '3.8.2';
+const APP_VER = '3.9.0';
 { const p = document.createElement('p'); p.className = 'note'; p.textContent = `バージョン ${APP_VER}`; const e = $('#errNote'); if (e) e.after(p); }
+
+/* ---------- 雨の予報（Open-Meteo、位置は約1km単位に丸めて送る） ---------- */
+const wxCache = new Map();
+async function rainAt(la, lo) {
+  const k = la.toFixed(2) + ',' + lo.toFixed(2), c = wxCache.get(k);
+  if (c && Date.now() - c.t < 10 * 60000) return c.v;
+  const u = `https://api.open-meteo.com/v1/forecast?latitude=${la.toFixed(2)}&longitude=${lo.toFixed(2)}&minutely_15=precipitation&forecast_minutely_15=12&hourly=precipitation_probability&forecast_hours=3&timezone=Asia%2FTokyo`;
+  const ctl = new AbortController(), tm = setTimeout(() => ctl.abort(), 8000);
+  try { const r = await fetch(u, { signal: ctl.signal }); if (!r.ok) throw new Error('HTTP ' + r.status); const j = await r.json();
+    const pr = (j.minutely_15 && j.minutely_15.precipitation) || [], pp = (j.hourly && j.hourly.precipitation_probability) || [];
+    let first = -1, mx = 0; pr.forEach((v, i) => { if (v >= 0.1 && first < 0) first = i; mx = Math.max(mx, v || 0); });
+    const v = { now: (pr[0] || 0) >= 0.1, inMin: first < 0 ? null : first * 15, mm: mx * 4, prob: Math.max(0, ...pp.filter(x => x != null)) };
+    wxCache.set(k, { t: Date.now(), v }); return v; }
+  finally { clearTimeout(tm); }
+}
+function wxText(v) {
+  if (!v) return '';
+  if (v.now) return `☔ いま雨が降っている予報（1時間あたり最大${v.mm.toFixed(1)}mm）。滑りやすいので気をつけて`;
+  if (v.inMin != null) return `☔ 約${v.inMin}分後から雨の予報（1時間あたり最大${v.mm.toFixed(1)}mm）`;
+  return `☀ 3時間以内は雨の予報なし（降水確率 最大${v.prob}%）`;
+}
+let wxAt = 0;
+async function wxPlan() {
+  if (S.wx === false || !navigator.onLine) { $('#wxNote').hidden = true; return; }
+  if (Date.now() - wxAt < 60000) return; wxAt = Date.now();
+  const p = S.lastPos || (map && [map.getCenter().lat, map.getCenter().lng]); if (!p) return;
+  try { const v = await rainAt(p[0], p[1]); const n = $('#wxNote'); n.textContent = wxText(v); n.classList.toggle('rain', v.now || v.inMin != null); n.hidden = false; }
+  catch (e) { $('#wxNote').hidden = true; }
+}
+let wxNavAt = 0, wxSaid = '';
+setInterval(async () => {
+  if (!nav || navKind === 'sim' || S.wx === false || !navigator.onLine || !lastFix) return;
+  if (Date.now() - wxNavAt < 15 * 60000) return; wxNavAt = Date.now();
+  try { const v = await rainAt(lastFix[0], lastFix[1]); const b = $('#wxNav');
+    const soon = v.now || (v.inMin != null && v.inMin <= 60);
+    b.hidden = !soon; if (soon) { b.textContent = v.now ? '☔ 雨の予報：路面に注意' : `☔ 約${v.inMin}分後に雨の予報`;
+      const key = v.now ? 'now' : 'soon'; if (wxSaid !== key) { wxSaid = key; speak(v.now ? '雨の予報です。路面に気をつけてください' : `約${v.inMin}分後に雨の予報です`); } } }
+  catch (e) {}
+}, 60000);
+bindChk('#cWx', 'wx');
+$('#cWx').addEventListener('change', () => { wxAt = 0; wxPlan(); });
+/* ---------- バックアップのお知らせ（2週間ごと、記録がある時だけ） ---------- */
+function bkCheck() {
+  const last = store.get('lastExport', 0), snooze = store.get('bkSnooze', 0);
+  const on = painted.size > 50 && Date.now() - last > 14 * 864e5 && Date.now() > snooze;
+  $('#bkHint').classList.toggle('on', on);
+}
+$('#bBkSave').addEventListener('click', () => exportBackup());
+$('#bBkLater').addEventListener('click', () => { store.set('bkSnooze', Date.now() + 7 * 864e5); $('#bkHint').classList.remove('on'); });
+new MutationObserver(() => { if (document.body.dataset.view === 'vPlan') { wxPlan(); bkCheck(); } }).observe(document.body, { attributes: true, attributeFilter: ['data-view'] });
+setTimeout(() => { wxPlan(); bkCheck(); }, 2500);
 }
