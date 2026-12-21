@@ -1,5 +1,5 @@
 /* Bump開拓ナビ：オフラインでも開ける・地図を端末に保存するための仕組み（Service Worker） */
-const VER = '3.8.1';
+const VER = '3.8.2';
 const APP = 'bn-app-' + VER;      // アプリ本体（版ごと）
 const MAP = 'bn-map';             // 地図のスタイル・文字・アイコン
 const TILES = 'bn-tiles';         // 地図タイル（見た場所・保存した場所）

@@ -226,7 +226,7 @@ $('#bFog').addEventListener('click', () => { fogOn = !fogOn; $('#bFog').setAttri
 let worker = null, reqId = 0; const pending = new Map();
 function getWorker() {
   if (worker) return worker;
-  worker = new Worker('worker.js?v=3.8.1');
+  worker = new Worker('worker.js?v=3.8.2');
   worker.onmessage = ev => { const m = ev.data;
     if (m.type === 'progress') { $('#busyMsg').textContent = m.msg; if (m.pct != null) $('#prog i').style.width = m.pct + '%'; return; }
     const p = pending.get(m.id); if (!p) return; pending.delete(m.id);
@@ -334,14 +334,16 @@ function arrowSvg(type) {
 }
 let nav = false, free = false, follow = true, watchId = null, simT = null, wake = null, offCount = 0, rerouting = false, lastReroute = 0;
 let todayPaint = 0, lastDoneUpd = 0, startedAt = 0, rodeM = 0, lastFix = null, eco = false, track = [], lastSave = 0, targetsTotal = 0;
-let simPainted = new Set(), trip = { maxK: 0, movMs: 0, lastT: 0, fast: 0 }, lastFixT = 0, gpsSaid = false, gpsLostOn = false, navKind = '';
+let distAt = null, simPainted = new Set(), trip = { maxK: 0, movMs: 0, lastT: 0, ring: [] }, lastFixT = 0, gpsSaid = false, gpsLostOn = false, navKind = '';
 function setFollow(v) { follow = v; document.body.classList.toggle('free-look', nav && !v); }
 $('#bFollow').addEventListener('click', () => setFollow(true));
 async function startNav(kind) {
   free = kind === 'free'; if (!free && !R) return;
   nav = true; setFollow(true); todayPaint = 0; offCount = 0; rodeM = 0; lastFix = null; startedAt = Date.now(); track = []; targetsTotal = targets.size;
-  tripReset(); lastFixT = Date.now(); gpsSaid = false; askPersist(); navKind = kind; simPainted = new Set();
-  view('vNav'); navLook(); $('#nPaint').textContent = '0';
+  tripReset(); lastFixT = Date.now(); gpsSaid = false; askPersist(); navKind = kind; simPainted = new Set(); distAt = null;
+  // 前のナビ・試走の数字が残らないように
+  $('#spdV').textContent = '–'; updSpeed.v = null; spdBuf.length = 0; spdPrev = null; overN = 0; $('#spd').classList.remove('over'); $('#nLeft').textContent = kind === 'free' ? '0.0' : '–'; $('#nTarget').textContent = kind === 'free' ? '0分' : '–';
+  view('vNav'); navLook(); $('#nPaint').textContent = '0'; $('#nPaintL').textContent = kind === 'sim' ? '試走で通った' : '今日塗った';
   $('#nLeftL').textContent = free ? '走った km' : '残り km'; $('#nTargetL').textContent = free ? '経過' : '目標の残り';
   $('#bReplan').style.display = free ? 'none' : ''; $('#bRest').style.display = free ? 'none' : '';
   if (free) { $('#arrow').innerHTML = arrowSvg('free'); $('#mdist').textContent = '記録中'; $('#mtext').textContent = '走ったマスを塗っていく'; $('#mnext').style.display = 'none'; $('#pbar').style.width = '0'; }
@@ -407,7 +409,9 @@ function paintAt(la, lo, acc) {
 function onFix(la, lo, acc, heading, speed) {
   if (!nav) return;
   lastFixT = Date.now(); if (gpsLostOn) gpsLost(false);
-  if (lastFix && (acc == null || acc <= 40)) { const dd = hav(lastFix[0], lastFix[1], la, lo); if (dd < 300) { rodeM += dd; if (navKind !== 'sim') odoAdd(dd); } }
+  // 走った距離：止まっている時のGPSのふらつきを足さない（精度の半分以上動いた時だけ足す）
+  if (acc == null || acc <= 40) { if (!distAt) distAt = [la, lo]; else { const dd = hav(distAt[0], distAt[1], la, lo), moving = speed != null && speed > 1.2;
+    if (dd >= 300) distAt = [la, lo]; else if (dd > Math.max(6, (acc || 10) * 0.6) || (moving && dd > 3)) { rodeM += dd; if (navKind !== 'sim') odoAdd(dd); distAt = [la, lo]; } } }
   updSpeed(la, lo, speed, acc);
   if ((acc == null || acc <= 30) && (!track.length || hav(track[track.length-1][0], track[track.length-1][1], la, lo) > 8)) track.push([+la.toFixed(6), +lo.toFixed(6)]);
   paintAt(la, lo, acc);
@@ -487,8 +491,11 @@ async function replanFromHere(extra) {
 }
 $('#bReplan').addEventListener('click', () => replanFromHere());
 // 続きから再開
+// 続きから再開した時も、結果の表示（乗り物ごとの時間・塗るマスの数など）が同じになるように必要な分を保存
+const R_KEYS = ['km', 'paintNew', 'turns', 'uturns', 'newFog', 'newUnknown', 'seg', 'poolSize', 'tooShort', 'minKm', 'sec', 'secs', 'travel', 'unreach', 'skipped', 'note'];
+function pickR(r) { const o = { targets: [] }; for (const k of R_KEYS) if (r[k] !== undefined) o[k] = r[k]; return o; }
 function saveActive() { if (!R) return;
-  store.set('active', { t: Date.now(), pts: R.pts, cum: R.cum, man: R.man, prog: R.prog, targets: [...targets], unreach: [...unreach], result: lastResult && { km: lastResult.km, paintNew: lastResult.paintNew, turns: lastResult.turns, uturns: lastResult.uturns, targets: [], newFog: lastResult.newFog, newUnknown: lastResult.newUnknown, seg: lastResult.seg, poolSize: lastResult.poolSize, tooShort: lastResult.tooShort, minKm: lastResult.minKm },
+  store.set('active', { t: Date.now(), pts: R.pts, cum: R.cum, man: R.man, prog: R.prog, targets: [...targets], unreach: [...unreach], result: lastResult && pickR(lastResult),
     args: planArgs && Object.assign({}, planArgs, { painted: undefined, fog: undefined, elements: undefined }) }); }
 function showResume() { const a = store.get('active', null); const box = $('#resume');
   if (!a || !a.pts || Date.now() - a.t > 24 * 3600e3 || R) { box.classList.remove('on'); return; }
@@ -496,7 +503,7 @@ function showResume() { const a = store.get('active', null); const box = $('#res
   $('#resumeTxt').textContent = `前回のルートの続き：残り${left.toFixed(1)}km・目標の残り${n}マス`; box.classList.add('on'); }
 $('#bResume').addEventListener('click', () => { const a = store.get('active', null); if (!a) return;
   R = { pts: a.pts, cum: a.cum, man: a.man, L: a.cum[a.cum.length - 1], prog: a.prog || 0, mi: 0 }; R.man.forEach(m => { if (m.d < R.prog) { m.s1 = m.s2 = true; } });
-  targets = new Set(a.targets); unreach = new Set(a.unreach || []); planArgs = a.args; lastResult = a.result ? Object.assign({ targets: a.targets }, a.result) : null;
+  targets = new Set(a.targets); unreach = new Set(a.unreach || []); planArgs = a.args; lastResult = a.result ? Object.assign({}, a.result, { targets: a.targets }) : null;
   drawRoute(); refreshFog(); if (lastResult) showResult(lastResult); view('vResult');
   const p = pointAt(R.prog); map.easeTo({ center: [p[1], p[0]], zoom: 15 }); toast('前回の続きを読み込んだ'); });
 armBtn($('#bResumeDrop'), 'もう一回押すと破棄', () => { store.set('active', null); showResume(); });
@@ -686,7 +693,7 @@ $('#fileIn').addEventListener('change', async e => {
 function applyStatus(P, F) { snapSave('取り込み前'); const Pset = new Set(P); let np = 0, nf = 0;
   for (const c of P) { if (!painted.has(c)) { painted.add(c); np++; } fogKnown.delete(c); }
   for (const c of F) { if (Pset.has(c)) continue; if (painted.has(c)) painted.delete(c); if (!fogKnown.has(c)) { fogKnown.add(c); nf++; } }
-  store.set('painted', [...painted]); unionDirty = true; mirrorSave(); saveFog(); refreshFog(); dataNote(); return { np, nf }; }
+  store.set('painted', [...painted]); unionDirty = true; mirrorSave(); saveFog(); refreshFog(); dataNote(); if (np || nf) setTimeout(() => snapSave('取り込み後'), 1500); return { np, nf }; }
 $('#bExport').addEventListener('click', () => download(new Blob([JSON.stringify({ app: 'bump-kaitaku-nav', version: 3, saved: new Date().toString(), painted: [...painted], fog: [...fogKnown], pins })], { type: 'application/json' }), `bump-kaitaku-backup-${today()}.json`));
 holdBtn($('#bReset'), 3000, async () => {
   await snapSave('全部消す前'); painted = new Set(); fogKnown = new Set(); store.set('painted', []); store.set('fog', []); unionDirty = true; mirrorSave(); refreshFog(); openSet(); $('#resetNote').textContent = '消した（下の「復元できる記録」から元に戻せる）';
@@ -1159,10 +1166,12 @@ async function idbSet(k, v) { const db = await idb(); return new Promise(res => 
 let mirrorT = 0;
 function mirrorSave() { clearTimeout(mirrorT); mirrorT = setTimeout(() => { idbSet('cur', { t: Date.now(), painted: [...painted], fog: [...fogKnown], pins }).catch(() => {}); }, 1200); }
 async function snapSave(reason) {
-  try { if (!painted.size && !fogKnown.size) return; const list = (await idbGet('snaps')) || [];
-    const last = list[0]; if (last && last.np === painted.size && last.nf === fogKnown.size && Date.now() - last.t < 60000) return;
-    list.unshift({ t: Date.now(), reason, np: painted.size, nf: fogKnown.size, painted: [...painted], fog: [...fogKnown] });
-    await idbSet('snaps', list.slice(0, 8)); } catch (e) { console.warn(e); }
+  // 呼ばれた瞬間の状態を先に写す（待っている間に取り込みが進んで「取り込み前」が取り込み後になっていた）
+  const P0 = [...painted], F0 = [...fogKnown], t0 = Date.now();
+  try { if (!P0.length && !F0.length) return false; const list = (await idbGet('snaps')) || [];
+    const last = list[0]; if (last && last.np === P0.length && last.nf === F0.length && t0 - last.t < 60000) return true;
+    list.unshift({ t: t0, reason, np: P0.length, nf: F0.length, painted: P0, fog: F0 });
+    return await idbSet('snaps', list.slice(0, 8)); } catch (e) { console.warn(e); logErr('snap: ' + e.message); return false; }
 }
 async function renderSnaps() { const L = $('#snapList'); if (!L) return; L.innerHTML = '';
   let list = []; try { list = (await idbGet('snaps')) || []; } catch (e) {}
@@ -1179,7 +1188,7 @@ async function renderSnaps() { const L = $('#snapList'); if (!L) return; L.inner
       painted = new Set(cur.painted); fogKnown = new Set(cur.fog || []); store.set('painted', [...painted]); saveFog(); refreshFog(); dataNote();
       toast(`消えていた塗り記録 ${painted.size.toLocaleString()}マスを復旧した`, 4000); }
     else mirrorSave();
-    const day = today(); if (store.get('snapDay', '') !== day) { await snapSave('毎日の自動保存'); store.set('snapDay', day); }
+    const day = today(); if (store.get('snapDay', '') !== day && await snapSave('毎日の自動保存')) store.set('snapDay', day);  // 記録が空の日は保存できないので、次に開いた時にもう一度
   } catch (e) { console.warn(e); }
 })();
 
@@ -1240,7 +1249,7 @@ $$('#tabs button').forEach(b => b.addEventListener('click', () => { if (b.datase
 new MutationObserver(() => { if (!mSet.classList.contains('on') && curTab === 'menu') { curTab = 'map'; markTabs(); updEst(); } }).observe(mSet, { attributes: true, attributeFilter: ['class'] });
 
 // ポップアップを全画面ページにして、左上に必ず戻るボタンを付ける
-const PAGES = { mSet: () => closeSet(), mSearch: () => mSearch.classList.remove('on'), mSpots: () => $('#mSpots').classList.remove('on'), card: () => closeCard(), mRest: () => $('#mRest').classList.remove('on'), mGuide: () => { const back = guideFromMenu; guideFromMenu = false; $('#bGuideOk').click(); if (back) setTab('menu'); } };
+const PAGES = { mTrip: () => $('#mTrip').classList.remove('on'), mSet: () => closeSet(), mSearch: () => mSearch.classList.remove('on'), mSpots: () => $('#mSpots').classList.remove('on'), card: () => closeCard(), mRest: () => $('#mRest').classList.remove('on'), mGuide: () => { const back = guideFromMenu; guideFromMenu = false; $('#bGuideOk').click(); if (back) setTab('menu'); } };
 let guideFromMenu = false; $('#bGuide').addEventListener('click', () => { guideFromMenu = true; });
 for (const [id, fn] of Object.entries(PAGES)) {
   const m = $('#' + id), box = m.querySelector('.mbox'); if (!box || box.querySelector('.phead')) continue;
@@ -1585,20 +1594,23 @@ setTab('map');
 window.__bn = { setAM, setMode, setSnap, enterDraw, sheetVis, get mode() { return mode; }, drawArea, applyFogStyle, get S() { return S; }, setTab, goBack, get tab() { return curTab; }, roadAlign, edgeAlign, autoAlign, priorFix, onFix: (...a) => onFix(...a), get R() { return R; }, doPlan, startNav, stopNav, painted, map, IMP, snap, classifyCells, cellGeom, cellsInView, applyStatus, setCenter: (lat, lon, z) => map.jumpTo({ center: [lon, lat], zoom: z || 14 }) };
 
 /* ---------- 走行データ（今の速度・最高・平均・距離・走行時間） ---------- */
-function tripReset() { trip = { maxK: 0, movMs: 0, lastT: 0, fast: 0 }; tripShow(); }
+function tripReset() { trip = { maxK: 0, movMs: 0, lastT: 0, ring: [] }; tripShow(); }
 function tripTick(kmh, acc, now) {
   if (!nav) return;
   const dt = trip.lastT ? Math.min(5000, now - trip.lastT) : 0; trip.lastT = now;
-  if (kmh >= 3) trip.movMs += navKind === 'sim' ? dt * (S.sim || 1) : dt;   // 止まっている時間は数えない（信号待ち・休憩）。試走は早回しの分を足す
-  // 最高速：GPSの精度が良い時だけ。1回だけの跳ねは数えない（2回続けて超えたら更新）
-  if ((acc == null || acc <= 25) && kmh < 180) { if (kmh > trip.maxK) { trip.fast++; if (trip.fast >= 2 || navKind === 'sim') { trip.maxK = kmh; trip.fast = 0; } } else trip.fast = 0; }
+  if (kmh >= 4 && (acc == null || acc <= 30)) trip.movMs += navKind === 'sim' ? dt * (S.sim || 1) : dt;   // 止まっている時間は数えない（信号待ち・休憩・GPSのふらつき）。試走は早回しの分を足す
+  // 最高速：GPSの精度が良い時だけ、3回続いた速さの一番低い値で更新（1回だけの跳ねは無視）
+  if ((acc == null || acc <= 25) && kmh < 180) { trip.ring = (trip.ring || []).concat(kmh).slice(-3); if (trip.ring.length === 3) { const c = Math.min(...trip.ring); if (c > trip.maxK) trip.maxK = c; } }
+  else trip.ring = [];
   tripShow();
 }
 function tripAvg() { return trip.movMs > 20000 ? Math.round(rodeM / 1000 / (trip.movMs / 3600000)) : 0; }
 const hm = ms => { const m = Math.round(ms / 60000); return `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}`; };
 function tripShow() { const e = $('#tMax'); if (!e) return; e.textContent = Math.round(trip.maxK); $('#tAvg').textContent = tripAvg(); $('#tDist').textContent = (rodeM / 1000).toFixed(1); $('#tTime').textContent = hm(trip.movMs); }
 function showTrip(mins, wasSim) {
-  $('#trKm').textContent = (rodeM / 1000).toFixed(1); $('#trCells').textContent = todayPaint; $('#trMov').textContent = hm(trip.movMs); $('#trAll').textContent = hm(mins * 60000);
+  const sim = navKind === 'sim';
+  $('#trKm').textContent = (rodeM / 1000).toFixed(1); $('#trCells').textContent = todayPaint; $('#trCellsL').textContent = sim ? '通ったマス（試走は記録しない）' : '塗ったマス';
+  $('#trMov').textContent = hm(trip.movMs); $('#trAll').textContent = hm((Date.now() - startedAt) * (sim ? (S.sim || 1) : 1));
   $('#trAvg').textContent = tripAvg(); $('#trMax').textContent = Math.round(trip.maxK);
   const log = store.get('log', []).filter(r => !r.sim), tot = log.reduce((a, r) => a + (r.km || 0), 0);
   $('#trNote').textContent = (wasSim ? '試走の記録。' : '') + `平均は止まっている時間を除いた速さ。これまでの合計 ${tot.toFixed(1)}km。`;
@@ -1684,4 +1696,9 @@ async function offNoteUpd() {
   const L = store.get('errlog', []); $('#errNote').textContent = L.length ? `動作の記録：直近のエラー ${L.length}件（最新：${new Date(L[0].t).toLocaleString('ja-JP')} ${L[0].m}）` : '';
 }
 document.getElementById('mSet') && new MutationObserver(() => { if ($('#mSet').classList.contains('on')) offNoteUpd(); }).observe($('#mSet'), { attributes: true, attributeFilter: ['class'] });
+
+/* ---------- 閉じたページの入力欄から外す（iPhoneで連絡先の自動入力が出たままになっていた） ---------- */
+for (const m of document.querySelectorAll('.modal, .tabpage')) new MutationObserver(() => { if (m.classList.contains('on')) return; const a = document.activeElement; if (a && m.contains(a) && a.blur) a.blur(); }).observe(m, { attributes: true, attributeFilter: ['class'] });
+const APP_VER = '3.8.2';
+{ const p = document.createElement('p'); p.className = 'note'; p.textContent = `バージョン ${APP_VER}`; const e = $('#errNote'); if (e) e.after(p); }
 }
